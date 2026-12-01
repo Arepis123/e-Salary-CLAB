@@ -364,11 +364,13 @@
 
     <!-- Payment Information -->
     @php
-        // Get actual payment (exclude redirect logs)
-        $actualPayment = $submission->payments()
-            ->whereNotIn('status', ['redirected'])
-            ->latest()
-            ->first();
+        // Prefer the completed payment; a newer pending/failed attempt (e.g. a bill
+        // re-created after the deadline) must not hide the one that actually paid.
+        // Fall back to the latest non-redirect attempt when nothing is completed.
+        $actualPayment = $submission->payments()->where('status', 'completed')->first()
+            ?? $submission->payments()
+                ->whereNotIn('status', ['redirected'])
+                ->first();
 
         // Decode the manual-entry metadata (payment_response is stored as a JSON string)
         $manualMeta = [];
