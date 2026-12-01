@@ -1714,8 +1714,6 @@ class Configuration extends Component
         $this->syncResults = [];
 
         try {
-            $cutoff = now()->subDays(30);
-
             // Find all pending payments with Billplz bill IDs
             $pendingPayments = \App\Models\PayrollPayment::where('status', 'pending')
                 ->whereNotNull('billplz_bill_id')
@@ -1739,116 +1737,13 @@ class Configuration extends Component
             $failed = 0;
             $stillPending = 0;
 
+            $syncService = app(\App\Services\PaymentSyncService::class);
+
             foreach ($pendingPayments as $payment) {
                 try {
-                    // Cancel bills older than 30 days — they are unlikely to be paid
-                    if ($payment->created_at->lt($cutoff)) {
-                        $this->billplzService->deleteBill($payment->billplz_bill_id);
-
-                        $payment->update(['status' => 'cancelled']);
-
-                        $this->syncResults[] = [
-                            'payment_id' => $payment->id,
-                            'bill_id' => $payment->billplz_bill_id,
-                            'status' => 'cancelled',
-                            'message' => 'Bill cancelled — older than 30 days',
-                        ];
-                        $cancelled++;
-
-                        \Log::info('Expired Billplz bill cancelled during sync', [
-                            'payment_id' => $payment->id,
-                            'bill_id' => $payment->billplz_bill_id,
-                            'created_at' => $payment->created_at,
-                            'synced_by' => auth()->user()->name,
-                        ]);
-
-                        continue;
-                    }
-
-                    // Fetch bill status from Billplz
-                    $bill = $this->billplzService->getBill($payment->billplz_bill_id);
-
-                    if (! $bill) {
-                        $this->syncResults[] = [
-                            'payment_id' => $payment->id,
-                            'bill_id' => $payment->billplz_bill_id,
-                            'status' => 'error',
-                            'message' => 'Failed to retrieve bill from Billplz API',
-                        ];
-                        $failed++;
-
-                        continue;
-                    }
-
-                    // Check if bill is paid
-                    if ($bill['paid']) {
-                        // Update payment status in a transaction
-                        DB::beginTransaction();
-
-                        $paidAt = $bill['paid_at'] ?? now();
-
-                        $payment->update([
-                            'status' => 'completed',
-                            'completed_at' => $paidAt,
-                            'payment_response' => json_encode($bill),
-                            'transaction_id' => $bill['id'] ?? $payment->billplz_bill_id,
-                        ]);
-
-                        // Update submission status
-                        $submission = $payment->payrollSubmission;
-
-                        if (! $submission) {
-                            throw new \Exception("Submission not found for payment {$payment->id}");
-                        }
-
-                        $submission->update([
-                            'status' => 'paid',
-                            'paid_at' => $paidAt,
-                        ]);
-
-                        // Generate tax invoice number (receipt number)
-                        if (! $submission->hasTaxInvoice()) {
-                            $submission->generateTaxInvoiceNumber();
-                        }
-
-                        DB::commit();
-
-                        $this->syncResults[] = [
-                            'payment_id' => $payment->id,
-                            'bill_id' => $payment->billplz_bill_id,
-                            'submission_id' => $submission->id,
-                            'status' => 'success',
-                            'message' => "Payment completed for submission {$submission->month_year}",
-                        ];
-                        $updated++;
-
-                        \Log::info('Payment auto-synced from Configuration page', [
-                            'payment_id' => $payment->id,
-                            'bill_id' => $payment->billplz_bill_id,
-                            'submission_id' => $submission->id,
-                            'synced_by' => auth()->user()->name,
-                        ]);
-                    } else {
-                        $this->syncResults[] = [
-                            'payment_id' => $payment->id,
-                            'bill_id' => $payment->billplz_bill_id,
-                            'status' => 'pending',
-                            'message' => 'Payment still pending on Billplz',
-                        ];
-                        $stillPending++;
-                    }
+                    $outcome = $syncService->sync($payment);
                 } catch (\Exception $e) {
-                    if (DB::transactionLevel() > 0) {
-                        DB::rollBack();
-                    }
-
-                    $this->syncResults[] = [
-                        'payment_id' => $payment->id,
-                        'bill_id' => $payment->billplz_bill_id,
-                        'status' => 'error',
-                        'message' => $e->getMessage(),
-                    ];
-                    $failed++;
+                    $outcome = ['status' => 'error', 'message' => $e->getMessage()];
 
                     \Log::error('Failed to sync payment', [
                         'payment_id' => $payment->id,
@@ -1856,13 +1751,32 @@ class Configuration extends Component
                         'error' => $e->getMessage(),
                     ]);
                 }
+
+                match ($outcome['status']) {
+                    'completed' => $updated++,
+                    'pending' => $stillPending++,
+                    'cancelled' => $cancelled++,
+                    default => $failed++, // error, duplicate
+                };
+
+                $this->syncResults[] = [
+                    'payment_id' => $payment->id,
+                    'bill_id' => $payment->billplz_bill_id,
+                    'submission_id' => $payment->payroll_submission_id,
+                    'status' => match ($outcome['status']) {
+                        'completed' => 'success',
+                        'duplicate' => 'error',
+                        default => $outcome['status'],
+                    },
+                    'message' => $outcome['message'],
+                ];
             }
 
             // Show summary toast
             Flux::toast(
                 variant: $updated > 0 ? 'success' : 'warning',
                 heading: 'Sync Complete',
-                text: "Synced {$totalPending} payments: {$updated} updated, {$stillPending} still pending, {$cancelled} cancelled (expired), {$failed} failed"
+                text: "Synced {$totalPending} payments: {$updated} updated, {$stillPending} still pending, {$cancelled} cancelled (expired or already paid), {$failed} failed/need attention"
             );
 
             // Auto-fix any missing receipts, paid dates, or transaction IDs on paid submissions
@@ -1923,92 +1837,13 @@ class Configuration extends Component
             $failed = 0;
             $stillUnpaid = 0;
 
+            $syncService = app(\App\Services\PaymentSyncService::class);
+
             foreach ($cancelledPayments as $payment) {
                 try {
-                    // Fetch bill status from Billplz
-                    $bill = $this->billplzService->getBill($payment->billplz_bill_id);
-
-                    if (! $bill) {
-                        $this->cancelledSyncResults[] = [
-                            'payment_id' => $payment->id,
-                            'bill_id' => $payment->billplz_bill_id,
-                            'status' => 'error',
-                            'message' => 'Failed to retrieve bill from Billplz API',
-                        ];
-                        $failed++;
-
-                        continue;
-                    }
-
-                    // Check if bill is actually paid
-                    if ($bill['paid']) {
-                        // Update payment status in a transaction
-                        DB::beginTransaction();
-
-                        $paidAt = $bill['paid_at'] ?? now();
-
-                        $payment->update([
-                            'status' => 'completed',
-                            'completed_at' => $paidAt,
-                            'payment_response' => json_encode($bill),
-                            'transaction_id' => $bill['id'] ?? $payment->billplz_bill_id,
-                        ]);
-
-                        // Update submission status
-                        $submission = $payment->payrollSubmission;
-
-                        // Only update submission if it's not already paid
-                        if ($submission && $submission->status !== 'paid') {
-                            $submission->update([
-                                'status' => 'paid',
-                                'paid_at' => $paidAt,
-                            ]);
-
-                            // Generate tax invoice number (receipt number)
-                            if (! $submission->hasTaxInvoice()) {
-                                $submission->generateTaxInvoiceNumber();
-                            }
-                        }
-
-                        DB::commit();
-
-                        $this->cancelledSyncResults[] = [
-                            'payment_id' => $payment->id,
-                            'bill_id' => $payment->billplz_bill_id,
-                            'submission_id' => $submission->id ?? 'N/A',
-                            'status' => 'success',
-                            'message' => 'Cancelled payment was actually PAID! Updated submission '.($submission->month_year ?? 'N/A'),
-                        ];
-                        $updated++;
-
-                        \Log::info('Cancelled payment found to be paid - synced from Configuration page', [
-                            'payment_id' => $payment->id,
-                            'bill_id' => $payment->billplz_bill_id,
-                            'submission_id' => $submission->id ?? null,
-                            'paid_at' => $paidAt,
-                            'synced_by' => auth()->user()->name,
-                        ]);
-                    } else {
-                        $this->cancelledSyncResults[] = [
-                            'payment_id' => $payment->id,
-                            'bill_id' => $payment->billplz_bill_id,
-                            'status' => 'unpaid',
-                            'message' => 'Cancelled payment confirmed unpaid on Billplz',
-                        ];
-                        $stillUnpaid++;
-                    }
+                    $outcome = $syncService->sync($payment);
                 } catch (\Exception $e) {
-                    if (DB::transactionLevel() > 0) {
-                        DB::rollBack();
-                    }
-
-                    $this->cancelledSyncResults[] = [
-                        'payment_id' => $payment->id,
-                        'bill_id' => $payment->billplz_bill_id,
-                        'status' => 'error',
-                        'message' => $e->getMessage(),
-                    ];
-                    $failed++;
+                    $outcome = ['status' => 'error', 'message' => $e->getMessage()];
 
                     \Log::error('Failed to sync cancelled payment', [
                         'payment_id' => $payment->id,
@@ -2016,6 +1851,26 @@ class Configuration extends Component
                         'error' => $e->getMessage(),
                     ]);
                 }
+
+                match ($outcome['status']) {
+                    'completed' => $updated++,
+                    'unpaid' => $stillUnpaid++,
+                    default => $failed++, // error, duplicate
+                };
+
+                $this->cancelledSyncResults[] = [
+                    'payment_id' => $payment->id,
+                    'bill_id' => $payment->billplz_bill_id,
+                    'submission_id' => $payment->payroll_submission_id,
+                    'status' => match ($outcome['status']) {
+                        'completed' => 'success',
+                        'duplicate' => 'error',
+                        default => $outcome['status'],
+                    },
+                    'message' => $outcome['status'] === 'completed'
+                        ? 'Cancelled payment was actually PAID! '.$outcome['message']
+                        : $outcome['message'],
+                ];
             }
 
             // Show summary toast
