@@ -76,9 +76,8 @@ class Worker extends Component
 
     public function export()
     {
-        // Get filtered worker IDs
-        $workerData = $this->getWorkersData();
-        $workerIds = $workerData->pluck('id')->unique()->toArray();
+        // Get filtered worker IDs (only the IDs are kept, so the listing rows are freed)
+        $workerIds = $this->getWorkersData()->pluck('id')->unique()->toArray();
 
         // Load actual Worker models with relationships for export
         $allWorkers = \App\Models\Worker::with(['country', 'workTrade', 'activeContract'])
@@ -87,7 +86,9 @@ class Worker extends Component
 
         $fileName = 'workers_'.now()->format('Y-m-d_His').'.xlsx';
 
-        return Excel::download(new WorkersExport($allWorkers), $fileName);
+        // Worker details only: the full payroll history of every worker does
+        // not fit in the server's memory limit. Payroll is exported from Salary.
+        return Excel::download(new WorkersExport($allWorkers, includePayroll: false), $fileName);
     }
 
     protected function loadClients()
@@ -224,21 +225,20 @@ class Worker extends Component
         // Get the contracted workers
         $contractWorkers = $query->get();
 
-        // Collapse each worker's contract history: keep only their active contract(s),
-        // or the most recent one if none are active, so past clients don't show as duplicates
-        $contractWorkers = $contractWorkers->groupBy('con_wkr_id')->flatMap(function ($contracts) {
-            $active = $contracts->filter(fn ($contract) => $contract->isActive());
-
-            return $active->isNotEmpty()
-                ? $active
-                : $contracts->sortByDesc(fn ($contract) => $contract->effective_end?->timestamp ?? 0)->take(1);
-        })->values();
+        // One row per worker: keep only their latest contract (most recent start date),
+        // so past or overlapping contracts never list the same worker twice
+        $contractWorkers = $contractWorkers->groupBy('con_wkr_id')
+            ->map(fn ($contracts) => $contracts->sortByDesc(fn ($contract) => [
+                $contract->con_start?->timestamp ?? 0,
+                $contract->effective_end?->timestamp ?? 0,
+                $contract->con_id,
+            ])->first())
+            ->values();
 
         // Pre-fetch manually deactivated worker IDs to factor into status
         $manuallyInactiveIds = \App\Models\InactiveWorker::getInactiveWorkerIds();
 
-        // Transform the data — one row per remaining contract
-        // A worker still appears more than once only if they have overlapping active contracts
+        // Transform the data — one row per worker
         $transformedWorkers = $contractWorkers->map(function ($contractWorker) use ($manuallyInactiveIds) {
             $worker = $contractWorker->worker;
             $contractor = $contractWorker->contractor;

@@ -15,17 +15,28 @@ class WorkersExport implements WithMultipleSheets
      */
     protected ?string $clabNo;
 
-    public function __construct($workers, ?string $clabNo = null)
+    /**
+     * Whether to add the Payroll Details sheet. It lists every payroll month
+     * for every worker, so it is left out of the admin export: across all
+     * workers it grows past the server's memory limit.
+     */
+    protected bool $includePayroll;
+
+    public function __construct($workers, ?string $clabNo = null, bool $includePayroll = true)
     {
         $this->workers = $workers;
         $this->clabNo = $clabNo;
+        $this->includePayroll = $includePayroll;
     }
 
     public function sheets(): array
     {
-        return [
-            new WorkerDetailsSheet($this->workers),
-            new PayrollDetailsSheet($this->workers, $this->clabNo),
-        ];
+        $sheets = [new WorkerDetailsSheet($this->workers)];
+
+        if ($this->includePayroll) {
+            $sheets[] = new PayrollDetailsSheet($this->workers, $this->clabNo);
+        }
+
+        return $sheets;
     }
 }
