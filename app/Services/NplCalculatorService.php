@@ -13,6 +13,9 @@ use Carbon\Carbon;
  *
  *     NPL Deduction = (Monthly Salary / Days in NPL Month) x NPL Days
  *
+ * capped at the monthly salary, so a whole month of NPL costs exactly one
+ * month's salary.
+ *
  * The divisor is the real length of that calendar month (28/29/30/31), so the
  * same single day of leave costs more in February than in March. Deliberately
  * NOT the payroll month: a January payroll run may carry NPL for February.
@@ -71,17 +74,26 @@ class NplCalculatorService
         $daysInMonth = $this->daysInMonth($year, $month);
         $dailyRate = $this->dailyRate($monthlySalary, $year, $month);
 
+        // The daily rate is rounded to sen, so multiplying it back up drifts a
+        // few sen off the salary: for RM 1,700, 56.67 x 30 = 1,700.10 and
+        // 60.71 x 28 = 1,699.88. A whole month of NPL costs exactly that
+        // month's salary, and no month may ever cost more than the salary.
+        $monthlySalary = round($monthlySalary, 2);
+        $amount = $nplDays >= $daysInMonth
+            ? $monthlySalary
+            : min(round($dailyRate * $nplDays, 2), $monthlySalary);
+
         return [
             'npl_year' => $year,
             'npl_month' => $month,
             'month_label' => Carbon::create($year, $month, 1)->format('F Y'),
             'days_in_month' => $daysInMonth,
             'npl_days' => round($nplDays, 1),
-            'monthly_salary' => round($monthlySalary, 2),
+            'monthly_salary' => $monthlySalary,
             'daily_rate' => $dailyRate,
             // Round per month before summing, so the stored per-month figures
             // always add up to the displayed total.
-            'amount' => round($dailyRate * $nplDays, 2),
+            'amount' => $amount,
         ];
     }
 

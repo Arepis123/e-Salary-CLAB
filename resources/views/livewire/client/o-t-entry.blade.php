@@ -806,8 +806,12 @@
                                                     @foreach($transaction['npl_details'] as $detail)
                                                         <p class="text-xs text-zinc-500 dark:text-zinc-400">
                                                             {{ $detail['month_label'] }} ({{ $detail['days_in_month'] }} days) &mdash;
-                                                            {{ rtrim(rtrim(number_format($detail['npl_days'], 1), '0'), '.') }} days &times;
-                                                            RM{{ number_format($detail['daily_rate'], 2) }} =
+                                                            {{ rtrim(rtrim(number_format($detail['npl_days'], 1), '0'), '.') }} days
+                                                            @if((float) $detail['npl_days'] >= (int) $detail['days_in_month'])
+                                                                (full month) =
+                                                            @else
+                                                                &times; RM{{ number_format($detail['daily_rate'], 2) }} =
+                                                            @endif
                                                             <span class="font-medium text-zinc-700 dark:text-zinc-300">RM{{ number_format($detail['amount'], 2) }}</span>
                                                         </p>
                                                     @endforeach
