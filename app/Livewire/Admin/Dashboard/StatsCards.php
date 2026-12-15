@@ -2,10 +2,12 @@
 
 namespace App\Livewire\Admin\Dashboard;
 
+use App\Exceptions\WorkerDatabaseUnavailable;
 use App\Models\PayrollPayment;
 use App\Models\PayrollSubmission;
 use App\Models\PayrollWorker;
 use App\Services\MissingSubmissionService;
+use Illuminate\Database\QueryException;
 use Livewire\Attributes\Lazy;
 use Livewire\Component;
 
@@ -44,7 +46,20 @@ class StatsCards extends Component
         // same service, same rules (inactive / excepted / late-start workers are
         // excluded, and a partial submission still counts as pending).
         $missingSubmissions = app(MissingSubmissionService::class);
-        $contractorStatus = $missingSubmissions->contractorStatus($currentMonth, $currentYear);
+
+        // This card needs worker records from the worker database. If that server
+        // is unreachable, mark just this card unavailable; the others still load.
+        $workerDataUnavailable = false;
+        try {
+            $contractorStatus = $missingSubmissions->contractorStatus($currentMonth, $currentYear);
+        } catch (QueryException $e) {
+            if (! WorkerDatabaseUnavailable::causedBy($e)) {
+                throw $e;
+            }
+            report($e);
+            $contractorStatus = collect();
+            $workerDataUnavailable = true;
+        }
 
         $totalClients = $contractorStatus->count();
         $clientsWithoutSubmission = $contractorStatus->filter(fn ($s) => $s['not_submitted'] > 0)->count();
@@ -98,6 +113,7 @@ class StatsCards extends Component
             'total_clients' => $totalClients,
             'clients_with_submission_count' => $clientsWithSubmissionCount,
             'submission_window_open' => $submissionWindowOpen,
+            'worker_data_unavailable' => $workerDataUnavailable,
             'auto_submit_date' => now()->setDay(MissingSubmissionService::AUTO_SUBMIT_DAY)->format('d M'),
             'active_workers' => $activeWorkers,
             'this_month_payments' => $thisMonthPayments,

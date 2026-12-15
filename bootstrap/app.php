@@ -31,6 +31,13 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions) {
+        // Worker database unreachable: show a notice instead of a 500. Still logged as usual.
+        $exceptions->render(function (\Throwable $e, \Illuminate\Http\Request $request) {
+            return \App\Exceptions\WorkerDatabaseUnavailable::causedBy($e)
+                ? \App\Exceptions\WorkerDatabaseUnavailable::response($request)
+                : null;
+        });
+
         // Handle timeout errors with user-friendly message
         $exceptions->render(function (\Symfony\Component\ErrorHandler\Error\FatalError $e) {
             if (str_contains($e->getMessage(), 'Maximum execution time')) {

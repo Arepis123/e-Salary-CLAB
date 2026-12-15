@@ -60,12 +60,20 @@
                                     $q->where('month', $month)->where('year', $year);
                                 })->pluck('worker_id')->unique()->all();
 
-                                $missingCount = \App\Models\ContractWorker::where('con_start', '<=', $periodEnd)
-                                    ->endsOnOrAfter($periodStart)
-                                    ->whereNotIn('con_wkr_id', $inactiveWorkerIds)
-                                    ->whereNotIn('con_wkr_id', $submittedWorkerIds)
-                                    ->distinct()
-                                    ->count('con_ctr_clab_no');
+                                // The menu is on every admin page: if the worker database is
+                                // unreachable, drop this part of the badge rather than break them all.
+                                try {
+                                    $missingCount = \App\Models\ContractWorker::where('con_start', '<=', $periodEnd)
+                                        ->endsOnOrAfter($periodStart)
+                                        ->whereNotIn('con_wkr_id', $inactiveWorkerIds)
+                                        ->whereNotIn('con_wkr_id', $submittedWorkerIds)
+                                        ->distinct()
+                                        ->count('con_ctr_clab_no');
+                                } catch (\Illuminate\Database\QueryException $e) {
+                                    if (! \App\Exceptions\WorkerDatabaseUnavailable::causedBy($e)) {
+                                        throw $e;
+                                    }
+                                }
                             }
 
                             // Out of Sync drift (timesheets that diverged from live OT data) is

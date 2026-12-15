@@ -2,10 +2,12 @@
 
 namespace App\Livewire\Admin\Dashboard;
 
+use App\Exceptions\WorkerDatabaseUnavailable;
 use App\Models\ContractWorker;
 use App\Models\PayrollSubmission;
 use App\Models\User;
 use Flux\Flux;
+use Illuminate\Database\QueryException;
 use Livewire\Attributes\Lazy;
 use Livewire\Component;
 
@@ -13,6 +15,8 @@ use Livewire\Component;
 class SubmissionStatusChart extends Component
 {
     public $contractorStatusChartData = [];
+
+    public bool $workerDataUnavailable = false;
 
     public $sectionContractors = [];
 
@@ -90,8 +94,21 @@ class SubmissionStatusChart extends Component
         $month = $this->selectedMonth;
         $year = $this->selectedYear;
 
-        // Contractors that had a worker under contract during this period.
-        $activeClabNos = $this->expectedClabNosForPeriod($month, $year);
+        // Contractors that had a worker under contract during this period. That list
+        // lives in the worker database; without it "Not Submitted" can't be worked
+        // out, so the widget shows a notice instead of a misleading chart.
+        try {
+            $activeClabNos = $this->expectedClabNosForPeriod($month, $year);
+            $this->workerDataUnavailable = false;
+        } catch (QueryException $e) {
+            if (! WorkerDatabaseUnavailable::causedBy($e)) {
+                throw $e;
+            }
+            report($e);
+            $this->workerDataUnavailable = true;
+
+            return;
+        }
 
         $allContractors = User::where('role', 'client')
             ->whereIn('contractor_clab_no', $activeClabNos)

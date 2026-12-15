@@ -31,24 +31,33 @@
             </div>
         </div>
 
-        <div id="chartDataContainer"
-            data-chart-labels='@json($contractorStatusChartData["labels"])'
-            data-chart-data='@json($contractorStatusChartData["data"])'
-            data-chart-colors='@json($contractorStatusChartData["colors"])'
-            data-month="{{ $selectedMonth }}"
-            data-year="{{ $selectedYear }}"
-            style="display: none;"></div>
-        <div class="relative h-64">
-            <canvas id="contractorStatusChart" wire:ignore></canvas>
-        </div>
+        @if($workerDataUnavailable)
+            {{-- No canvas or data container here, so the chart script skips drawing. --}}
+            <div class="flex h-64 flex-col items-center justify-center gap-2 text-center">
+                <flux:icon.server-stack class="size-8 text-amber-500 dark:text-amber-400" />
+                <p class="text-sm font-medium text-zinc-700 dark:text-zinc-300">Worker records are temporarily unavailable</p>
+                <p class="text-xs text-zinc-500 dark:text-zinc-400">This chart needs worker records. Please try again in a few minutes.</p>
+            </div>
+        @else
+            <div id="chartDataContainer"
+                data-chart-labels='@json($contractorStatusChartData["labels"])'
+                data-chart-data='@json($contractorStatusChartData["data"])'
+                data-chart-colors='@json($contractorStatusChartData["colors"])'
+                data-month="{{ $selectedMonth }}"
+                data-year="{{ $selectedYear }}"
+                style="display: none;"></div>
+            <div class="relative h-64">
+                <canvas id="contractorStatusChart" wire:ignore></canvas>
+            </div>
 
-        <!-- Summary info -->
-        <div class="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-            Viewing: {{ \Carbon\Carbon::create($selectedYear, $selectedMonth, 1)->format('F Y') }}
-            | Paid: {{ $contractorStatusChartData['data'][0] ?? 0 }}
-            | Pending: {{ $contractorStatusChartData['data'][1] ?? 0 }}
-            | Not Submitted: {{ $contractorStatusChartData['data'][2] ?? 0 }}
-        </div>
+            <!-- Summary info -->
+            <div class="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+                Viewing: {{ \Carbon\Carbon::create($selectedYear, $selectedMonth, 1)->format('F Y') }}
+                | Paid: {{ $contractorStatusChartData['data'][0] ?? 0 }}
+                | Pending: {{ $contractorStatusChartData['data'][1] ?? 0 }}
+                | Not Submitted: {{ $contractorStatusChartData['data'][2] ?? 0 }}
+            </div>
+        @endif
     </flux:card>
 
     <!-- Section Contractors Modal (opened by clicking a chart segment) -->
