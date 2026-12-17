@@ -88,7 +88,7 @@ class BreakdownFileParser
             $totals = [];
             foreach (array_merge(self::REQUIRED_COLUMNS, self::OPTIONAL_ADDITION_COLUMNS) as $column) {
                 $totals[$column] = isset($columnIndices[$column])
-                    ? (float) $sheet->getCellByColumnAndRow($columnIndices[$column], $totalsRow)->getCalculatedValue()
+                    ? (float) $sheet->getCell([$columnIndices[$column], $totalsRow])->getCalculatedValue()
                     : 0.0;
             }
 
@@ -96,7 +96,7 @@ class BreakdownFileParser
             foreach (self::OPTIONAL_DEDUCTION_COLUMNS as $column) {
                 // Deduction columns are written as negatives in the sheet.
                 $deductions[$column] = isset($columnIndices[$column])
-                    ? abs((float) $sheet->getCellByColumnAndRow($columnIndices[$column], $totalsRow)->getCalculatedValue())
+                    ? abs((float) $sheet->getCell([$columnIndices[$column], $totalsRow])->getCalculatedValue())
                     : 0.0;
             }
 
@@ -104,7 +104,7 @@ class BreakdownFileParser
             $workerDeductions = [];
             foreach (self::WORKER_DEDUCTION_COLUMNS as $column) {
                 $workerDeductions[$column] = isset($columnIndices[$column])
-                    ? abs((float) $sheet->getCellByColumnAndRow($columnIndices[$column], $totalsRow)->getCalculatedValue())
+                    ? abs((float) $sheet->getCell([$columnIndices[$column], $totalsRow])->getCalculatedValue())
                     : 0.0;
             }
 
@@ -152,7 +152,7 @@ class BreakdownFileParser
     protected function readEarnings($sheet, array $columnIndices, int $totalsRow): ?array
     {
         $read = fn (string $column) => (float) $sheet
-            ->getCellByColumnAndRow($columnIndices[$column], $totalsRow)
+            ->getCell([$columnIndices[$column], $totalsRow])
             ->getCalculatedValue();
 
         $basicColumn = null;
@@ -195,7 +195,7 @@ class BreakdownFileParser
             $rowHeaders = [];
 
             for ($col = 1; $col <= $highestColumnIndex; $col++) {
-                $value = $sheet->getCellByColumnAndRow($col, $row)->getValue();
+                $value = $sheet->getCell([$col, $row])->getValue();
 
                 if ($value === null || $value === '') {
                     continue;

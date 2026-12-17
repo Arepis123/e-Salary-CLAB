@@ -2,6 +2,7 @@
 
 namespace App\Exports;
 
+use Illuminate\Support\Enumerable;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
 use Maatwebsite\Excel\Concerns\WithHeadings;
@@ -22,7 +23,7 @@ class OTTransactionExport implements FromCollection, WithColumnWidths, WithHeadi
         $this->period = $period;
     }
 
-    public function collection()
+    public function collection(): Enumerable
     {
         return $this->entries;
     }
@@ -130,7 +131,7 @@ class OTTransactionExport implements FromCollection, WithColumnWidths, WithHeadi
         ];
     }
 
-    public function styles(Worksheet $sheet)
+    public function styles(Worksheet $sheet): array
     {
         return [
             1 => ['font' => ['bold' => true, 'size' => 11]],

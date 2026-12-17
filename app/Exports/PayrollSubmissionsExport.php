@@ -2,9 +2,10 @@
 
 namespace App\Exports;
 
+use Maatwebsite\Excel\Concerns\Export;
 use Maatwebsite\Excel\Concerns\WithMultipleSheets;
 
-class PayrollSubmissionsExport implements WithMultipleSheets
+class PayrollSubmissionsExport implements Export, WithMultipleSheets
 {
     protected $submissions;
 

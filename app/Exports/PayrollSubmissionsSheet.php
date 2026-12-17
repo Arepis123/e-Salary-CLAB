@@ -2,6 +2,7 @@
 
 namespace App\Exports;
 
+use Illuminate\Support\Enumerable;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
 use Maatwebsite\Excel\Concerns\WithCustomStartCell;
@@ -28,7 +29,7 @@ class PayrollSubmissionsSheet implements FromCollection, WithColumnWidths, WithC
     /**
      * Return the collection of submissions to export
      */
-    public function collection()
+    public function collection(): Enumerable
     {
         return collect($this->submissions);
     }
@@ -134,7 +135,7 @@ class PayrollSubmissionsSheet implements FromCollection, WithColumnWidths, WithC
     /**
      * Apply styles to the spreadsheet
      */
-    public function styles(Worksheet $sheet)
+    public function styles(Worksheet $sheet): array
     {
         // Row 1: title
         $sheet->setCellValue('A1', 'eSalary CLAB');

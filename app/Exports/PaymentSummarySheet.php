@@ -3,6 +3,7 @@
 namespace App\Exports;
 
 use Carbon\Carbon;
+use Illuminate\Support\Enumerable;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
 use Maatwebsite\Excel\Concerns\WithStyles;
@@ -47,7 +48,7 @@ class PaymentSummarySheet implements FromCollection, WithColumnWidths, WithStyle
     /**
      * Return the collection of summary data
      */
-    public function collection()
+    public function collection(): Enumerable
     {
         $period = Carbon::create($this->selectedYear, $this->selectedMonth)->format('F Y');
         $data = collect();
@@ -127,7 +128,7 @@ class PaymentSummarySheet implements FromCollection, WithColumnWidths, WithStyle
     /**
      * Apply styles to the spreadsheet
      */
-    public function styles(Worksheet $sheet)
+    public function styles(Worksheet $sheet): array
     {
         // Report title (row 1)
         $sheet->getStyle('A1')->applyFromArray([

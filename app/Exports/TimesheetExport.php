@@ -5,6 +5,7 @@ namespace App\Exports;
 use App\Models\ContractorConfiguration;
 use App\Models\DeductionTemplate;
 use App\Models\WorkerDeduction;
+use Illuminate\Support\Enumerable;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
 use Maatwebsite\Excel\Concerns\WithHeadings;
@@ -50,7 +51,7 @@ class TimesheetExport implements FromCollection, WithColumnWidths, WithHeadings,
             ->keyBy('contractor_clab_no');
     }
 
-    public function collection()
+    public function collection(): Enumerable
     {
         return $this->entries;
     }
@@ -204,7 +205,7 @@ class TimesheetExport implements FromCollection, WithColumnWidths, WithHeadings,
         return $row;
     }
 
-    public function styles(Worksheet $sheet)
+    public function styles(Worksheet $sheet): array
     {
         return [
             1 => ['font' => ['bold' => false, 'size' => 11]],

@@ -2,9 +2,10 @@
 
 namespace App\Exports;
 
+use Maatwebsite\Excel\Concerns\Export;
 use Maatwebsite\Excel\Concerns\WithMultipleSheets;
 
-class UnpaidPayrollExport implements WithMultipleSheets
+class UnpaidPayrollExport implements Export, WithMultipleSheets
 {
     protected $data;
 
