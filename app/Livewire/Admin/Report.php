@@ -780,6 +780,29 @@ class Report extends Component
     }
 
     /**
+     * Active contract workers for the timesheet and phone deduction reports,
+     * ONE row per worker per contractor.
+     *
+     * A contract renewal is a new contract row, and the old row stays active
+     * until its end date passes, so a renewed worker has two active rows for a
+     * while (sometimes the other system also holds two contracts for the same
+     * worker). Listing rows instead of workers showed them twice.
+     *
+     * @param  array<int, string>|null  $clabs  Contractor filter (null = all)
+     */
+    protected function activeContractWorkersForReport(?array $clabs): \Illuminate\Support\Collection
+    {
+        return \App\Models\ContractWorker::active()
+            ->when($clabs, fn ($q) => $q->whereIn('con_ctr_clab_no', $clabs))
+            ->with(['worker', 'contractor'])
+            ->orderBy('con_ctr_clab_no')
+            ->orderBy('con_start', 'desc')
+            ->get()
+            ->unique(fn ($contract) => $contract->con_ctr_clab_no.'|'.$contract->con_wkr_id)
+            ->values();
+    }
+
+    /**
      * Ringgit value of a worker's No-Pay Leave for the timesheet report.
      *
      * Once payroll is submitted, the payroll worker's own NPL transactions are
@@ -809,11 +832,7 @@ class Report extends Component
 
         // Get all contractors with active workers from ContractWorker
         $clabs = $this->filteredClabNos();
-        $allContractWorkers = \App\Models\ContractWorker::active()
-            ->when($clabs, fn ($q) => $q->whereIn('con_ctr_clab_no', $clabs))
-            ->with(['worker', 'contractor'])
-            ->orderBy('con_ctr_clab_no')
-            ->get();
+        $allContractWorkers = $this->activeContractWorkersForReport($clabs);
 
         if ($allContractWorkers->isEmpty()) {
             $this->timesheetData = [];
@@ -1080,11 +1099,7 @@ class Report extends Component
 
         // Active contract workers (optionally client-filtered)
         $clabs = $this->filteredClabNos();
-        $allContractWorkers = \App\Models\ContractWorker::active()
-            ->when($clabs, fn ($q) => $q->whereIn('con_ctr_clab_no', $clabs))
-            ->with(['worker', 'contractor'])
-            ->orderBy('con_ctr_clab_no')
-            ->get();
+        $allContractWorkers = $this->activeContractWorkersForReport($clabs);
 
         if ($allContractWorkers->isEmpty()) {
             $this->phoneDeductionData = [];
@@ -1281,11 +1296,7 @@ class Report extends Component
 
         // Get all contractors with active workers from ContractWorker
         $clabs = $this->filteredClabNos();
-        $allContractWorkers = \App\Models\ContractWorker::active()
-            ->when($clabs, fn ($q) => $q->whereIn('con_ctr_clab_no', $clabs))
-            ->with(['worker', 'contractor'])
-            ->orderBy('con_ctr_clab_no')
-            ->get();
+        $allContractWorkers = $this->activeContractWorkersForReport($clabs);
 
         // Get unique contractor CLAB numbers
         $allClabNos = $allContractWorkers->pluck('con_ctr_clab_no')->unique()->toArray();

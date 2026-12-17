@@ -332,9 +332,14 @@ class MissingSubmissions extends Component
             ->where('con_start', '<=', $targetDate->copy()->endOfMonth()->toDateString())
             ->whereRaw($this->getActiveWorkerIds())
             ->whereNotIn('con_wkr_id', $this->getInactiveWorkerIds($month, $year))
+            ->orderBy('con_start')
             ->get()
             ->filter(fn ($cw) => $cw->worker && $cw->con_start)
-            ->unique('con_wkr_id')
+            // A renewed worker has two contracts in the month (old + new). Keep
+            // one row per worker (the newest contract, for display) carrying all
+            // of them, so pay and the first-month waiver use the whole period.
+            ->groupBy('con_wkr_id')
+            ->map(fn ($group) => $group->last()->setRelation('periodContracts', $group->values()))
             ->values();
 
         $submissions = PayrollSubmission::where('contractor_clab_no', $clabNo)
@@ -353,7 +358,7 @@ class MissingSubmissions extends Component
             ->values();
 
         [$waived, $payable] = $remaining->partition(
-            fn ($cw) => $this->proratingService->isFirstMonthWaived($cw->con_start, $month, $year)
+            fn ($cw) => $this->proratingService->isFirstMonthWaivedForContracts($cw->periodContracts, $month, $year)
         );
 
         return [
@@ -428,9 +433,14 @@ class MissingSubmissions extends Component
     {
         $worker = $contractWorker->worker;
 
-        $prorating = $this->proratingService->calculateProratedSalary(
-            $contractWorker->con_start,
-            $contractWorker->effective_end,
+        // All of the worker's contracts with this contractor in the month (a
+        // renewal is a second row), when the caller grouped them
+        $contracts = $contractWorker->relationLoaded('periodContracts')
+            ? $contractWorker->periodContracts
+            : collect([$contractWorker]);
+
+        $prorating = $this->proratingService->calculateProratedSalaryForContracts(
+            $contracts,
             $month,
             $year,
             $worker->wkr_salary ?? 1700
@@ -912,6 +922,13 @@ class MissingSubmissions extends Component
         $unpaidWorkerIds = $payrollWorkerIds['unpaid']->get($clabNo, collect());
         $waivedWorkerIds = $this->getFirstMonthWaivedWorkerIds($activeWorkers, $month, $year);
 
+        // One row per worker: a renewed worker has two contracts in the month.
+        // Show the newest one.
+        $activeWorkers = $activeWorkers->sortBy(fn ($cw) => $cw->con_start?->timestamp ?? 0)
+            ->groupBy('con_wkr_id')
+            ->map(fn ($group) => $group->last())
+            ->values();
+
         foreach ($activeWorkers as $contractWorker) {
             $workerId = $contractWorker->con_wkr_id;
 
@@ -1245,7 +1262,8 @@ class MissingSubmissions extends Component
                     ->whereRaw($this->getActiveWorkerIds())
                     ->whereNotIn('con_wkr_id', $this->getInactiveWorkerIds($month, $year))
                     ->get(['con_wkr_id', 'con_start']);
-                $periodWorkerIds = $periodContracts->pluck('con_wkr_id');
+                // Workers, not contract rows (a renewal adds a second row)
+                $periodWorkerIds = $periodContracts->pluck('con_wkr_id')->unique()->values();
 
                 if ($periodWorkerIds->isNotEmpty()) {
                     $payrollWorkerIds = $this->getPayrollWorkerIdsByContractor($month, $year);

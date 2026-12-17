@@ -110,12 +110,11 @@ class MissingSubmissionService
 
     /**
      * Workers whose partial first month is paid with next month's payroll.
+     * A renewed worker (old + new contract both in the month) is never waived.
      */
     public function firstMonthWaivedWorkerIds($contracts, int $month, int $year): Collection
     {
-        return $contracts
-            ->filter(fn ($cw) => $cw->con_start && $this->proratingService->isFirstMonthWaived(Carbon::parse($cw->con_start), $month, $year))
-            ->pluck('con_wkr_id');
+        return $this->proratingService->firstMonthWaivedWorkerIds($contracts, $month, $year);
     }
 
     /**
@@ -138,12 +137,13 @@ class MissingSubmissionService
         $payrollWorkerIds = $this->payrollWorkerIdsByContractor($month, $year);
 
         return $contracts->groupBy('con_ctr_clab_no')->map(function ($activeContracts, $clabNo) use ($payrollWorkerIds, $month, $year) {
-            $activeWorkerIds = $activeContracts->pluck('con_wkr_id');
+            // A renewed worker has two contract rows in the month: count workers, not rows
+            $activeWorkerIds = $activeContracts->pluck('con_wkr_id')->unique()->values();
             $paidIds = $payrollWorkerIds['paid']->get($clabNo, collect());
             $unpaidIds = $payrollWorkerIds['unpaid']->get($clabNo, collect());
 
             return [
-                'total_workers' => $activeContracts->count(),
+                'total_workers' => $activeWorkerIds->count(),
                 'not_submitted' => $activeWorkerIds->diff($paidIds)
                     ->diff($unpaidIds)
                     ->diff($this->firstMonthWaivedWorkerIds($activeContracts, $month, $year))
