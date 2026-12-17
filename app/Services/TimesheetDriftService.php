@@ -332,28 +332,37 @@ class TimesheetDriftService
             // Bounce an already-approved timesheet back into the review queue so
             // the admin re-confirms the final amount against the new data.
             if ($approvalWithdrawn) {
-                $submission->status = 'submitted';
-                $submission->admin_reviewed_by = null;
-                $submission->admin_reviewed_at = null;
-
-                // A late-approval penalty was 8% of the old amount. Clear it so
-                // re-approval applies it afresh against the new amount.
-                $submission->has_penalty = false;
-                $submission->penalty_amount = 0;
-                $submission->total_with_penalty = 0;
-
-                // The approved breakdown file and its itemisation describe the
-                // old figures. Re-approval requires a new file, so drop the
-                // reference (the file stays on disk) to stop clients downloading
-                // it and the breakdown backfill restoring it.
-                $submission->admin_breakdown = null;
-                $submission->breakdown_file_path = null;
-                $submission->breakdown_file_name = null;
+                $this->withdrawApproval($submission);
             }
 
             $submission->save();
 
             return ['synced' => $synced, 'approval_withdrawn' => $approvalWithdrawn, 'submission' => $submission];
         });
+    }
+
+    /**
+     * Put an approved submission back into the admin review queue after its
+     * payroll rows changed, so the final amount is re-confirmed. Does not save.
+     */
+    public function withdrawApproval(PayrollSubmission $submission): void
+    {
+        $submission->status = 'submitted';
+        $submission->admin_reviewed_by = null;
+        $submission->admin_reviewed_at = null;
+
+        // A late-approval penalty was 8% of the old amount. Clear it so
+        // re-approval applies it afresh against the new amount.
+        $submission->has_penalty = false;
+        $submission->penalty_amount = 0;
+        $submission->total_with_penalty = 0;
+
+        // The approved breakdown file and its itemisation describe the
+        // old figures. Re-approval requires a new file, so drop the
+        // reference (the file stays on disk) to stop clients downloading
+        // it and the breakdown backfill restoring it.
+        $submission->admin_breakdown = null;
+        $submission->breakdown_file_path = null;
+        $submission->breakdown_file_name = null;
     }
 }

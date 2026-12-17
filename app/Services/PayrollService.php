@@ -6,6 +6,7 @@ use App\Models\PayrollSubmission;
 use App\Models\PayrollWorker;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 class PayrollService
 {
@@ -395,5 +396,123 @@ class PayrollService
                 'remarks' => "Auto-applied: {$context}",
             ]);
         }
+    }
+
+    /**
+     * Find the payroll a worker can be removed from for one contractor.
+     *
+     * A worker who moved to another contractor can sit in two payrolls for the
+     * same month (old contractor up to the move, new one after it), so the
+     * contractor decides which payroll is meant. Without a contractor the
+     * payroll is only returned when there is exactly one candidate.
+     *
+     * @param  array<int, array{0: int, 1: int}>  $periods  [month, year] pairs
+     */
+    public function findUnpaidPayrollForWorker(string $workerId, ?string $clabNo, array $periods): ?PayrollSubmission
+    {
+        if (empty($periods)) {
+            return null;
+        }
+
+        $candidates = PayrollSubmission::where('status', '!=', 'paid')
+            ->whereHas('workers', fn ($q) => $q->where('worker_id', $workerId))
+            ->where(function ($q) use ($periods) {
+                foreach ($periods as [$month, $year]) {
+                    $q->orWhere(fn ($q) => $q->where('month', $month)->where('year', $year));
+                }
+            })
+            ->when($clabNo, fn ($q) => $q->where('contractor_clab_no', $clabNo))
+            ->orderBy('year')
+            ->orderBy('month')
+            ->get();
+
+        if (! $clabNo && $candidates->count() > 1) {
+            return null;
+        }
+
+        return $candidates->first();
+    }
+
+    /**
+     * Whether workers can still be removed from this payroll. Once the client
+     * has started paying (or paid), the amount is fixed and must be adjusted
+     * manually instead.
+     */
+    public function canRemoveWorkersFrom(PayrollSubmission $submission): bool
+    {
+        return in_array($submission->status, PayrollSubmission::WORKER_REMOVABLE_STATUSES, true);
+    }
+
+    /**
+     * Remove a worker from a payroll that has not gone to payment, and bring
+     * the payroll's stored totals back in line with the rows that remain.
+     *
+     * Removing from an approved payroll withdraws the approval: the admin's
+     * final amount and breakdown still include the removed worker, so the
+     * payroll goes back for review.
+     *
+     * @return bool false when the worker is not in the payroll
+     *
+     * @throws \RuntimeException when the payroll has gone to payment
+     */
+    public function removeWorkerFromSubmission(PayrollSubmission $submission, string $workerId): bool
+    {
+        return DB::transaction(function () use ($submission, $workerId) {
+            $submission = PayrollSubmission::lockForUpdate()->findOrFail($submission->id);
+
+            if (! $this->canRemoveWorkersFrom($submission)) {
+                throw new \RuntimeException(
+                    "The {$submission->month_year} payroll for {$submission->contractor_clab_no} is {$submission->status}, so workers can no longer be removed from it."
+                );
+            }
+
+            $rows = PayrollWorker::where('payroll_submission_id', $submission->id)
+                ->where('worker_id', $workerId)
+                ->with('transactions')
+                ->get();
+
+            if ($rows->isEmpty()) {
+                return false;
+            }
+
+            foreach ($rows as $row) {
+                // NPL details attach polymorphically, so they don't cascade
+                foreach ($row->transactions as $transaction) {
+                    $transaction->nplDetails()->delete();
+                }
+                $row->transactions()->delete();
+                $row->delete();
+            }
+
+            if ($submission->status === 'approved') {
+                $submission->withdrawApproval();
+            }
+
+            $this->refreshSubmissionTotals($submission);
+
+            return true;
+        });
+    }
+
+    /**
+     * Re-derive a payroll's stored worker count, service charge and SST from
+     * its rows (and the payroll amount when auto-calculation is on), then save.
+     */
+    public function refreshSubmissionTotals(PayrollSubmission $submission): void
+    {
+        $submission->unsetRelation('workers');
+        $workers = $submission->workers()->get();
+
+        $serviceCharge = $submission->calculated_service_charge;
+
+        $submission->total_workers = $workers->count();
+        $submission->service_charge = $serviceCharge;
+        $submission->sst = $serviceCharge * 0.08;
+
+        if (config('payroll.use_auto_calculations', false)) {
+            $submission->admin_final_amount = $workers->sum('total_payment');
+        }
+
+        $submission->save();
     }
 }

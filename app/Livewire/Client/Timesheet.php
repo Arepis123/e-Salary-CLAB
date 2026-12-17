@@ -5,12 +5,12 @@ namespace App\Livewire\Client;
 use App\Mail\TimesheetSubmitted;
 use App\Models\MonthlyOTEntry;
 use App\Models\PayrollSubmission;
+use App\Services\ClientPayrollInputGuard;
 use App\Services\ContractWorkerService;
 use App\Services\OutstandingPayrollService;
 use App\Services\PayrollService;
 use App\Traits\LogsActivity;
 use Illuminate\Support\Facades\Mail;
-use App\Services\ClientPayrollInputGuard;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
 
@@ -328,14 +328,22 @@ class Timesheet extends Component
         // Get applicable deductions for this month
         $this->loadApplicableDeductions($clabNo, $currentMonth, $currentYear, $remainingWorkers);
 
+        // Every contract each worker has with this contractor in the payroll
+        // month. A renewed worker has two (old + new), and both count.
+        $periodContracts = $this->contractWorkerService->contractsForPeriodByWorker(
+            $remainingWorkers->pluck('wkr_id'),
+            $clabNo,
+            $currentMonth,
+            $currentYear
+        );
+        $proratingService = app(\App\Services\SalaryProratingService::class);
+
         // Prepare workers data
-        $this->workers = $remainingWorkers->map(function ($worker, $index) use ($currentMonth, $currentYear, $monthlyOTEntries, $isAfterOTWindow) {
-            // Check if worker had an active contract during the payroll period
-            // Use the payroll period date, not today's date
-            $payrollPeriodDate = \Carbon\Carbon::create($currentYear, $currentMonth, 1);
-            $hasActiveContract = $worker->contract_info &&
-                                 $worker->contract_info->effective_end >= $payrollPeriodDate->startOfMonth()->toDateString() &&
-                                 $worker->contract_info->con_start <= $payrollPeriodDate->endOfMonth()->toDateString();
+        $this->workers = $remainingWorkers->map(function ($worker, $index) use ($currentMonth, $currentYear, $monthlyOTEntries, $isAfterOTWindow, $periodContracts, $proratingService) {
+            // Active = any contract with this contractor overlaps the payroll
+            // period (not today's date)
+            $contracts = $periodContracts->get((string) $worker->wkr_id, collect());
+            $hasActiveContract = $contracts->isNotEmpty();
 
             // Calculate pro-rated basic salary based on contract dates
             $basicSalary = 0;
@@ -344,11 +352,9 @@ class Timesheet extends Component
             $totalDaysInMonth = null;
             $proratingNotes = null;
 
-            if ($hasActiveContract && $worker->contract_info) {
-                $proratingService = app(\App\Services\SalaryProratingService::class);
-                $proratingResult = $proratingService->calculateProratedSalary(
-                    $worker->contract_info->con_start,
-                    $worker->contract_info->effective_end,
+            if ($hasActiveContract) {
+                $proratingResult = $proratingService->calculateProratedSalaryForContracts(
+                    $contracts,
                     $currentMonth,
                     $currentYear,
                     $worker->basic_salary ?? 1700

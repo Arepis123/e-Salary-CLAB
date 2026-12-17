@@ -10,7 +10,6 @@ use App\Models\User;
 use App\Services\ContractWorkerService;
 use App\Services\PayrollService;
 use App\Services\SalaryProratingService;
-use Carbon\Carbon;
 use Illuminate\Console\Command;
 
 class AutoSubmitTimesheets extends Command
@@ -186,36 +185,34 @@ class AutoSubmitTimesheets extends Command
         }
 
         // Get active workers for this period
-        $targetDate = Carbon::create($year, $month, 1);
-        $activeWorkers = $this->contractWorkerService->getContractedWorkers($clabNo)
-            ->filter(function ($worker) use ($clabNo, $targetDate, $month, $year) {
-                // Scope to this contractor's contracts only to handle workers with
-                // overlapping contracts under different contractors
-                // The effective end date honours contracts terminated early
-                // (con_end_new), so a worker transferred to another contractor
-                // drops out of the previous contractor's payroll.
-                $contract = $worker->contracts()
-                    ->where('con_ctr_clab_no', $clabNo)
-                    ->endsOnOrAfter($targetDate->copy()->startOfMonth())
-                    ->where('con_start', '<=', $targetDate->copy()->endOfMonth()->toDateString())
-                    ->first();
+        $contractedWorkers = $this->contractWorkerService->getContractedWorkers($clabNo);
 
-                if ($contract === null) {
+        // Every contract each worker has with this contractor in the period.
+        // Scoped to this contractor, so a worker with overlapping contracts under
+        // different contractors is billed separately by each. The effective end
+        // date honours contracts terminated early (con_end_new), so a worker
+        // transferred to another contractor drops out of the previous
+        // contractor's payroll. A renewed worker has two rows here (old + new).
+        $periodContracts = $this->contractWorkerService->contractsForPeriodByWorker(
+            $contractedWorkers->pluck('wkr_id'),
+            $clabNo,
+            $month,
+            $year
+        );
+
+        $activeWorkers = $contractedWorkers
+            ->filter(function ($worker) use ($periodContracts, $month, $year) {
+                $contracts = $periodContracts->get((string) $worker->wkr_id, collect());
+
+                if ($contracts->isEmpty()) {
                     return false;
                 }
 
                 // Skip a worker's contract-start month when it starts on/after the
                 // monthly cut-off — those partial days are paid in the following
                 // month's payroll, not auto-submitted as a standalone period.
-                if ($this->proratingService->isFirstMonthWaived(
-                    Carbon::parse($contract->con_start),
-                    $month,
-                    $year
-                )) {
-                    return false;
-                }
-
-                return true;
+                // A renewal is not a first month (the old contract covers it).
+                return ! $this->proratingService->isFirstMonthWaivedForContracts($contracts, $month, $year);
             });
 
         // Also include workers with pending OT
@@ -279,24 +276,22 @@ class AutoSubmitTimesheets extends Command
             ->get()
             ->keyBy('worker_id');
 
-        // Build worker data array
-        $workersData = $remainingWorkers->map(function ($worker) use ($month, $year, $monthlyOTEntries) {
-            $payrollPeriodDate = Carbon::create($year, $month, 1);
-            $hasActiveContract = $worker->contract_info &&
-                $worker->contract_info->effective_end >= $payrollPeriodDate->copy()->startOfMonth()->toDateString() &&
-                $worker->contract_info->con_start <= $payrollPeriodDate->copy()->endOfMonth()->toDateString();
+        // Build worker data array. Workers carried over for pending OT are also
+        // contracted workers of this contractor, so $periodContracts covers them.
+        $workersData = $remainingWorkers->map(function ($worker) use ($month, $year, $monthlyOTEntries, $periodContracts) {
+            $contracts = $periodContracts->get((string) $worker->wkr_id, collect());
+            $hasActiveContract = $contracts->isNotEmpty();
 
-            // Calculate pro-rated basic salary
+            // Calculate pro-rated basic salary over all contracts in the period
             $basicSalary = 0;
             $isProRated = false;
             $daysWorked = null;
             $totalDaysInMonth = null;
             $proratingNotes = null;
 
-            if ($hasActiveContract && $worker->contract_info) {
-                $proratingResult = $this->proratingService->calculateProratedSalary(
-                    $worker->contract_info->con_start,
-                    $worker->contract_info->effective_end,
+            if ($hasActiveContract) {
+                $proratingResult = $this->proratingService->calculateProratedSalaryForContracts(
+                    $contracts,
                     $month,
                     $year,
                     $worker->basic_salary ?? 1700

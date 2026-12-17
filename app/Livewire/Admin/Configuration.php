@@ -1960,26 +1960,15 @@ class Configuration extends Component
 
             $this->showDeactivateModal = false;
 
-            // Check if this worker exists in a current-month payroll that is not yet paid
-            $payrollWorker = \App\Models\PayrollWorker::where('worker_id', $this->deactivatingWorkerId)
-                ->whereHas('payrollSubmission', function ($q) {
-                    $q->where('month', now()->month)
-                        ->where('year', now()->year)
-                        ->where('status', '!=', 'paid');
-                })
-                ->with('payrollSubmission')
-                ->first();
+            // Offer to remove the worker from this contractor's current-month payroll
+            $offered = $this->offerRemoveFromPayroll(
+                $this->deactivatingWorkerId,
+                $this->deactivatingWorkerName,
+                $this->deactivatingContractorClab,
+                [[now()->month, now()->year]]
+            );
 
-            if ($payrollWorker) {
-                $submission = $payrollWorker->payrollSubmission;
-                $monthYear = \Carbon\Carbon::createFromDate($submission->year, $submission->month, 1)->format('F Y');
-                $this->payrollSubmissionToRemove = [
-                    'id' => $submission->id,
-                    'month_year' => $monthYear,
-                    'status' => $submission->status,
-                ];
-                $this->showRemoveFromPayrollModal = true;
-            } else {
+            if (! $offered) {
                 $this->resetDeactivateState();
             }
         } catch (\Exception $e) {
@@ -1998,19 +1987,30 @@ class Configuration extends Component
                 return;
             }
 
-            $deleted = \App\Models\PayrollWorker::where('worker_id', $this->deactivatingWorkerId)
-                ->where('payroll_submission_id', $this->payrollSubmissionToRemove['id'])
-                ->delete();
+            $target = $this->payrollSubmissionToRemove;
+            $submission = \App\Models\PayrollSubmission::where('id', $target['id'])
+                ->where('contractor_clab_no', $target['contractor_clab_no'])
+                ->first();
+            $wasApproved = $submission?->status === 'approved';
 
-            if ($deleted) {
-                \App\Models\PayrollSubmission::where('id', $this->payrollSubmissionToRemove['id'])
-                    ->decrement('total_workers');
+            $removed = $submission
+                && app(\App\Services\PayrollService::class)->removeWorkerFromSubmission($submission, $target['worker_id']);
+
+            if (! $removed) {
+                Flux::toast(
+                    variant: 'warning',
+                    heading: 'Nothing Removed',
+                    text: "{$this->deactivatingWorkerName} is no longer in the {$target['month_year']} payroll for {$target['contractor_clab_no']}."
+                );
+
+                return;
             }
 
             Flux::toast(
                 variant: 'success',
                 heading: 'Worker Removed from Payroll',
-                text: "{$this->deactivatingWorkerName} has been removed from the {$this->payrollSubmissionToRemove['month_year']} payroll."
+                text: "{$this->deactivatingWorkerName} has been removed from the {$target['month_year']} payroll for {$target['contractor_clab_no']}."
+                    .($wasApproved ? ' The payroll has gone back for review, so its final amount must be confirmed again.' : '')
             );
         } catch (\Exception $e) {
             Flux::toast(
@@ -2022,6 +2022,46 @@ class Configuration extends Component
             $this->showRemoveFromPayrollModal = false;
             $this->resetDeactivateState();
         }
+    }
+
+    /**
+     * Ask whether to remove a worker from the given contractor's unpaid
+     * payroll for one of the periods. Only that contractor's payroll is
+     * offered: a worker who moved between contractors can be in two payrolls
+     * for the same month, and the other one is still valid.
+     *
+     * @param  array<int, array{0: int, 1: int}>  $periods  [month, year] pairs
+     * @return bool true when the question is shown
+     */
+    protected function offerRemoveFromPayroll(string $workerId, string $workerName, ?string $clabNo, array $periods): bool
+    {
+        $payrollService = app(\App\Services\PayrollService::class);
+        $submission = $payrollService->findUnpaidPayrollForWorker($workerId, $clabNo ?: null, $periods);
+
+        if (! $submission) {
+            return false;
+        }
+
+        if (! $payrollService->canRemoveWorkersFrom($submission)) {
+            Flux::toast(
+                variant: 'warning',
+                heading: 'Payroll Already in Payment',
+                text: "{$workerName} is still in the {$submission->month_year} payroll for {$submission->contractor_clab_no}, which the client has started paying. Adjust that payroll manually."
+            );
+
+            return false;
+        }
+
+        $this->payrollSubmissionToRemove = [
+            'id' => $submission->id,
+            'worker_id' => $workerId,
+            'contractor_clab_no' => $submission->contractor_clab_no,
+            'month_year' => $submission->month_year,
+            'status' => $submission->status,
+        ];
+        $this->showRemoveFromPayrollModal = true;
+
+        return true;
     }
 
     public function skipRemoveFromPayroll()
@@ -2229,6 +2269,7 @@ class Configuration extends Component
 
             $workerName = $this->exceptionWorker['name'];
             $workerId = $this->exceptionWorker['id'];
+            $workerClab = $this->exceptionWorker['contractor_clab'] ?? null;
 
             Flux::toast(
                 variant: 'success',
@@ -2241,30 +2282,19 @@ class Configuration extends Component
             $this->closePayrollExceptionModal();
 
             // If the worker is already in an unpaid submission for an excepted month, offer to remove them
+            // (only the payroll of the contractor the exception was saved for)
             if (! empty($selected)) {
-                $payrollWorker = \App\Models\PayrollWorker::where('worker_id', $workerId)
-                    ->whereHas('payrollSubmission', function ($q) use ($selected) {
-                        $q->where('status', '!=', 'paid')
-                            ->where(function ($q) use ($selected) {
-                                foreach ($selected as $key) {
-                                    [$year, $month] = array_map('intval', explode('-', $key));
-                                    $q->orWhere(fn ($q) => $q->where('month', $month)->where('year', $year));
-                                }
-                            });
-                    })
-                    ->with('payrollSubmission')
-                    ->first();
+                $periods = array_map(function ($key) {
+                    [$year, $month] = array_map('intval', explode('-', $key));
 
-                if ($payrollWorker) {
-                    $submission = $payrollWorker->payrollSubmission;
-                    $this->deactivatingWorkerId = $workerId;
-                    $this->deactivatingWorkerName = $workerName;
-                    $this->payrollSubmissionToRemove = [
-                        'id' => $submission->id,
-                        'month_year' => \Carbon\Carbon::createFromDate($submission->year, $submission->month, 1)->format('F Y'),
-                        'status' => $submission->status,
-                    ];
-                    $this->showRemoveFromPayrollModal = true;
+                    return [$month, $year];
+                }, $selected);
+
+                $this->deactivatingWorkerId = $workerId;
+                $this->deactivatingWorkerName = $workerName;
+
+                if (! $this->offerRemoveFromPayroll($workerId, $workerName, $workerClab, $periods)) {
+                    $this->resetDeactivateState();
                 }
             }
         } catch (\Exception $e) {

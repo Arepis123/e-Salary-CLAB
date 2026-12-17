@@ -456,7 +456,10 @@
         <div class="flex gap-3">
             <flux:icon.information-circle class="size-5 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
             <div class="text-sm text-blue-900 dark:text-blue-100">
-                <p>This worker is currently included in the <strong>{{ $payrollSubmissionToRemove['month_year'] }}</strong> payroll (status: <strong>{{ $payrollSubmissionToRemove['status'] }}</strong>).</p>
+                <p>This worker is currently included in the <strong>{{ $payrollSubmissionToRemove['month_year'] }}</strong> payroll for <strong>{{ $payrollSubmissionToRemove['contractor_clab_no'] ?? '' }}</strong> (status: <strong>{{ $payrollSubmissionToRemove['status'] }}</strong>).</p>
+                @if(($payrollSubmissionToRemove['status'] ?? null) === 'approved')
+                    <p class="mt-2">This payroll is already approved. Removing the worker sends it back for review, so its final amount must be confirmed again.</p>
+                @endif
                 <p class="mt-2">Do you want to remove <strong>{{ $deactivatingWorkerName }}</strong> from this payroll?</p>
             </div>
         </div>

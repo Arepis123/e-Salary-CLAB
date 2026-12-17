@@ -4,10 +4,10 @@ namespace App\Livewire\Client;
 
 use App\Models\MonthlyOTEntry;
 use App\Models\PayrollSubmission;
+use App\Services\ClientPayrollInputGuard;
 use App\Services\ContractWorkerService;
 use App\Services\NplCalculatorService;
 use App\Services\PayrollService;
-use App\Services\ClientPayrollInputGuard;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Livewire\WithFileUploads;
@@ -146,16 +146,15 @@ class TimesheetEdit extends Component
         $this->workers = $submission->workers->map(function ($draftWorker, $index) use ($clabNo, $submission, $monthlyOTEntries, $isAfterOTWindow) {
             // Get worker model to check contract status
             $worker = \App\Models\Worker::find($draftWorker->worker_id);
-            $contract = \App\Models\ContractWorker::where('con_wkr_id', $draftWorker->worker_id)
-                ->where('con_ctr_clab_no', $clabNo)
-                ->orderByEffectiveEnd('desc')
-                ->first();
-
-            // Check if contract was active during the DRAFT SUBMISSION'S period (not today)
+            // Check if any contract with this contractor covered the DRAFT
+            // SUBMISSION'S period (not today). Not just the latest contract: a
+            // renewal entered in advance starts after this period.
             $payrollPeriodDate = \Carbon\Carbon::create($submission->year, $submission->month, 1);
-            $hasActiveContract = $contract &&
-                                 $contract->effective_end >= $payrollPeriodDate->startOfMonth()->toDateString() &&
-                                 $contract->con_start <= $payrollPeriodDate->endOfMonth()->toDateString();
+            $hasActiveContract = \App\Models\ContractWorker::where('con_wkr_id', $draftWorker->worker_id)
+                ->where('con_ctr_clab_no', $clabNo)
+                ->endsOnOrAfter($payrollPeriodDate->copy()->startOfMonth()->toDateString())
+                ->where('con_start', '<=', $payrollPeriodDate->copy()->endOfMonth()->toDateString())
+                ->exists();
 
             // Get previous month's OT
             $previousMonth = $submission->month - 1;
