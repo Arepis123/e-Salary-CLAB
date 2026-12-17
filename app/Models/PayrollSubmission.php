@@ -7,6 +7,12 @@ use Illuminate\Database\Eloquent\Model;
 
 class PayrollSubmission extends Model
 {
+    /**
+     * Statuses a worker can still be removed in. From pending_payment on the
+     * client has started paying a fixed amount, so changes are made manually.
+     */
+    public const WORKER_REMOVABLE_STATUSES = ['draft', 'submitted', 'approved'];
+
     protected $fillable = [
         'contractor_clab_no',
         'month',
@@ -402,6 +408,30 @@ class PayrollSubmission extends Model
     public function getMonthYearAttribute(): string
     {
         return Carbon::create($this->year, $this->month, 1)->format('F Y');
+    }
+
+    /**
+     * Send an approved payroll back to the review queue because its rows
+     * changed, so the admin re-confirms the final amount. Does not save.
+     */
+    public function withdrawApproval(): void
+    {
+        $this->status = 'submitted';
+        $this->admin_reviewed_by = null;
+        $this->admin_reviewed_at = null;
+
+        // A late-approval penalty was 8% of the old amount. Clear it so
+        // re-approval applies it afresh against the new amount.
+        $this->has_penalty = false;
+        $this->penalty_amount = 0;
+        $this->total_with_penalty = 0;
+
+        // The approved breakdown file and its itemisation describe the old
+        // figures. Re-approval requires a new file, so drop the reference
+        // (the file stays on disk).
+        $this->admin_breakdown = null;
+        $this->breakdown_file_path = null;
+        $this->breakdown_file_name = null;
     }
 
     /**
