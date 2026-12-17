@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
+use App\Models\ContractWorker;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
 
 /**
  * Service for calculating pro-rated basic salary for workers
@@ -42,6 +44,176 @@ class SalaryProratingService
         return $contractStart->year === $year
             && $contractStart->month === $month
             && $contractStart->day >= self::FIRST_MONTH_CUTOFF_DAY;
+    }
+
+    /**
+     * isFirstMonthWaived() for a worker who may have several contracts with the
+     * same contractor (a renewal is a new contract row, not an extended one).
+     *
+     * Pass the worker's contracts with ONE contractor that overlap the payroll
+     * month. The month is waived only when the earliest of them starts in that
+     * month on or after the cut-off. A renewal starting on the 20th therefore
+     * does not waive the month: the previous contract also overlaps it, so the
+     * worker was already employed before the cut-off.
+     *
+     * @param  iterable  $contracts  Contract rows with a con_start
+     */
+    public function isFirstMonthWaivedForContracts(iterable $contracts, int $month, int $year): bool
+    {
+        $earliest = null;
+
+        foreach ($contracts as $contract) {
+            if (empty($contract->con_start)) {
+                continue;
+            }
+
+            $start = Carbon::parse($contract->con_start)->startOfDay();
+            $earliest = $earliest === null || $start->lessThan($earliest) ? $start : $earliest;
+        }
+
+        return $earliest !== null && $this->isFirstMonthWaived($earliest, $month, $year);
+    }
+
+    /**
+     * Worker IDs whose payroll month is waived (see isFirstMonthWaivedForContracts),
+     * from a list of contract rows that overlap the month. Rows are grouped per
+     * worker and contractor, so a renewed worker is judged on all their contracts.
+     *
+     * @param  iterable  $contracts  Contract rows with con_wkr_id and con_start
+     */
+    public function firstMonthWaivedWorkerIds(iterable $contracts, int $month, int $year): Collection
+    {
+        return collect($contracts)
+            ->groupBy(fn ($contract) => ($contract->con_ctr_clab_no ?? '').'|'.$contract->con_wkr_id)
+            ->filter(fn ($group) => $this->isFirstMonthWaivedForContracts($group, $month, $year))
+            ->map(fn ($group) => $group->first()->con_wkr_id)
+            ->unique()
+            ->values();
+    }
+
+    /**
+     * calculateProratedSalary() over every contract a worker has with one
+     * contractor, so the renewal month is billed for the whole period worked.
+     *
+     * A renewal is a new contract row: old contract ends on the 9th, new one
+     * starts on the 10th (or overlaps by a few days). Pro-rating against one of
+     * them alone would bill only 9 or 22 days of a month the worker fully worked.
+     * Overlapping and back-to-back contracts are merged into one period; a real
+     * gap between contracts is still left unpaid.
+     *
+     * Contracts that do not touch the month are ignored, so a caller may pass all
+     * of the worker's contracts with the contractor.
+     *
+     * @param  iterable  $contracts  The worker's contracts with ONE contractor
+     * @return array Same shape as calculateProratedSalary()
+     */
+    public function calculateProratedSalaryForContracts(
+        iterable $contracts,
+        int $month,
+        int $year,
+        float $baseSalary = self::MINIMUM_SALARY
+    ): array {
+        $periods = array_values(array_filter(
+            $this->mergeContractPeriods($contracts),
+            fn ($period) => $this->wasWorkerActiveInMonth($period['start'], $period['end'], $month, $year)
+        ));
+
+        $totalDays = Carbon::create($year, $month, 1)->daysInMonth;
+
+        if ($periods === []) {
+            return [
+                'pro_rated_salary' => 0.00,
+                'days_worked' => 0,
+                'total_days' => $totalDays,
+                'is_pro_rated' => false,
+                'notes' => 'Worker not active during this payroll period',
+            ];
+        }
+
+        // The usual case: one continuous period, renewed or not.
+        if (count($periods) === 1) {
+            return $this->calculateProratedSalary($periods[0]['start'], $periods[0]['end'], $month, $year, $baseSalary);
+        }
+
+        // A real gap between two contracts inside the month: pay the days covered.
+        $daysWorked = 0;
+        $notes = [];
+
+        foreach ($periods as $period) {
+            $part = $this->calculateProratedSalary($period['start'], $period['end'], $month, $year, $baseSalary);
+            $daysWorked += $part['days_worked'];
+            $notes[] = preg_replace('/ \(\d+ of \d+ days\)$/', '', $part['notes']);
+        }
+
+        $daysWorked = min($daysWorked, $totalDays);
+
+        return [
+            'pro_rated_salary' => round($baseSalary / $totalDays * $daysWorked, 2),
+            'days_worked' => $daysWorked,
+            'total_days' => $totalDays,
+            'is_pro_rated' => $daysWorked < $totalDays,
+            'notes' => implode(', ', $notes).sprintf(' (%d of %d days)', $daysWorked, $totalDays),
+        ];
+    }
+
+    /**
+     * Merge contracts into continuous employment periods. A contract that starts
+     * on or before the day after the previous one ends continues the same period.
+     *
+     * @param  iterable  $contracts  Contract rows with con_start and an end date
+     * @return array<int, array{start: Carbon, end: Carbon|null}> Sorted by start; end null = open-ended
+     */
+    public function mergeContractPeriods(iterable $contracts): array
+    {
+        $periods = [];
+
+        foreach ($contracts as $contract) {
+            if (empty($contract->con_start)) {
+                continue;
+            }
+
+            $end = $this->contractEffectiveEnd($contract);
+
+            $periods[] = [
+                'start' => Carbon::parse($contract->con_start)->startOfDay(),
+                'end' => $end ? Carbon::parse($end)->startOfDay() : null,
+            ];
+        }
+
+        usort($periods, fn ($a, $b) => $a['start'] <=> $b['start']);
+
+        $merged = [];
+
+        foreach ($periods as $period) {
+            $last = count($merged) - 1;
+
+            if ($last >= 0 && ($merged[$last]['end'] === null
+                || $period['start']->lessThanOrEqualTo($merged[$last]['end']->copy()->addDay()))) {
+                if ($merged[$last]['end'] !== null
+                    && ($period['end'] === null || $period['end']->greaterThan($merged[$last]['end']))) {
+                    $merged[$last]['end'] = $period['end'];
+                }
+
+                continue;
+            }
+
+            $merged[] = $period;
+        }
+
+        return $merged;
+    }
+
+    /**
+     * The effective end of a contract row: con_end_new (early termination) when
+     * set, otherwise con_end. Works for ContractWorker models and plain query rows.
+     */
+    private function contractEffectiveEnd(object $contract): mixed
+    {
+        if ($contract instanceof ContractWorker) {
+            return $contract->effective_end;
+        }
+
+        return $contract->effective_end ?? $contract->con_end_new ?? $contract->con_end ?? null;
     }
 
     /**

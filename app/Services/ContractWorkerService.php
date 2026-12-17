@@ -46,7 +46,11 @@ class ContractWorkerService
     }
 
     /**
-     * Get active contracts by contractor CLAB number
+     * Get active contracts by contractor CLAB number, one per worker.
+     *
+     * A renewal entered in advance is a second active contract for the same
+     * worker (the old one has not ended yet). Callers count and bill workers,
+     * so only the newest active contract of each worker is returned.
      */
     public function getActiveContractsByContractor(string $clabNo): Collection
     {
@@ -56,7 +60,10 @@ class ContractWorkerService
             fn () => ContractWorker::byContractor($clabNo)
                 ->active()
                 ->with('worker')
+                ->orderBy('con_start', 'desc')
                 ->get()
+                ->unique('con_wkr_id')
+                ->values()
         );
     }
 
@@ -120,10 +127,12 @@ class ContractWorkerService
                     ->with(['country', 'workTrade'])
                     ->get()
                     ->map(function ($worker) use ($clabNo) {
-                        // Attach contract info to each worker
+                        // Attach contract info to each worker. During a renewal two
+                        // contracts can be active at once: show the newest.
                         $contract = ContractWorker::where('con_wkr_id', $worker->wkr_id)
                             ->where('con_ctr_clab_no', $clabNo)
                             ->active()
+                            ->orderBy('con_start', 'desc')
                             ->first();
 
                         $worker->contract_info = $contract;
@@ -286,6 +295,37 @@ class ContractWorkerService
             ->orderBy('con_start', 'desc')
             ->with(['contractor', 'worker'])
             ->first();
+    }
+
+    /**
+     * Every contract each worker has with one contractor that overlaps the
+     * payroll month, keyed by worker ID (as a string).
+     *
+     * A renewal is created as a NEW contract row, so in the month of renewal a
+     * worker has two rows (old ends mid-month, new starts mid-month). Payroll
+     * must look at all of them: pass each worker's group to
+     * SalaryProratingService::calculateProratedSalaryForContracts() /
+     * isFirstMonthWaivedForContracts(). Not cached: it decides billed amounts.
+     *
+     * @param  iterable  $workerIds  Worker IDs to load
+     * @return Collection<string, Collection<int, ContractWorker>>
+     */
+    public function contractsForPeriodByWorker(iterable $workerIds, string $clabNo, int $month, int $year): Collection
+    {
+        $periodStart = Carbon::create($year, $month, 1)->startOfMonth();
+        $ids = collect($workerIds)->filter()->map(fn ($id) => (string) $id)->unique()->values();
+
+        if ($ids->isEmpty()) {
+            return collect();
+        }
+
+        return ContractWorker::byContractor($clabNo)
+            ->whereIn('con_wkr_id', $ids->all())
+            ->endsOnOrAfter($periodStart->toDateString())
+            ->where('con_start', '<=', $periodStart->copy()->endOfMonth()->toDateString())
+            ->orderBy('con_start')
+            ->get()
+            ->groupBy(fn ($contract) => (string) $contract->con_wkr_id);
     }
 
     /**
