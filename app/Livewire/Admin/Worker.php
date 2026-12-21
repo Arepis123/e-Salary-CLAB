@@ -158,20 +158,18 @@ class Worker extends Component
         $allWorkerIds = ContractWorker::distinct('con_wkr_id')->pluck('con_wkr_id');
         $totalWorkers = $allWorkerIds->count();
 
-        // Workers with at least one active (non-expired) contract
-        $activeContractWorkerIds = ContractWorker::active()
-            ->distinct('con_wkr_id')
-            ->pluck('con_wkr_id');
+        // Active = has an active contract with a contractor they are not
+        // deactivated at (a deactivation only applies to its own contractor)
+        $markedPairs = \App\Models\InactiveWorker::markedPairs();
+        $trueActiveCount = ContractWorker::active()
+            ->get(['con_wkr_id', 'con_ctr_clab_no'])
+            ->reject(fn ($contract) => isset($markedPairs[\App\Models\InactiveWorker::pairKey($contract->con_wkr_id, $contract->con_ctr_clab_no)]))
+            ->pluck('con_wkr_id')
+            ->unique()
+            ->count();
 
-        // Workers manually deactivated
-        $manuallyInactiveIds = collect(\App\Models\InactiveWorker::getInactiveWorkerIds());
-
-        // Inactive = no active contract at all OR manually deactivated (union, no double-count)
-        $noActiveContractIds = $allWorkerIds->diff($activeContractWorkerIds);
-        $inactiveCount = $noActiveContractIds->merge($manuallyInactiveIds)->unique()->count();
-
-        // Active = has active contract AND not manually deactivated
-        $trueActiveCount = $activeContractWorkerIds->diff($manuallyInactiveIds)->count();
+        // Inactive = everyone else (no active contract, or deactivated where it is)
+        $inactiveCount = $totalWorkers - $trueActiveCount;
 
         $this->stats = [
             'total' => $totalWorkers,
@@ -235,16 +233,16 @@ class Worker extends Component
             ])->first())
             ->values();
 
-        // Pre-fetch manually deactivated worker IDs to factor into status
-        $manuallyInactiveIds = \App\Models\InactiveWorker::getInactiveWorkerIds();
+        // Pre-fetch deactivation marks ("workerId|clabNo") to factor into status
+        $markedPairs = \App\Models\InactiveWorker::markedPairs();
 
         // Transform the data — one row per worker
-        $transformedWorkers = $contractWorkers->map(function ($contractWorker) use ($manuallyInactiveIds) {
+        $transformedWorkers = $contractWorkers->map(function ($contractWorker) use ($markedPairs) {
             $worker = $contractWorker->worker;
             $contractor = $contractWorker->contractor;
 
-            // Inactive if contract expired OR manually deactivated
-            $isManuallyInactive = in_array($contractWorker->con_wkr_id, $manuallyInactiveIds);
+            // Inactive if contract expired OR deactivated at this contract's contractor
+            $isManuallyInactive = isset($markedPairs[\App\Models\InactiveWorker::pairKey($contractWorker->con_wkr_id, $contractWorker->con_ctr_clab_no)]);
             $status = ($contractWorker->isActive() && ! $isManuallyInactive) ? 'Active' : 'Inactive';
 
             return [

@@ -331,7 +331,7 @@ class MissingSubmissions extends Component
             ->endsOnOrAfter($targetDate->copy()->startOfMonth())
             ->where('con_start', '<=', $targetDate->copy()->endOfMonth()->toDateString())
             ->whereRaw($this->getActiveWorkerIds())
-            ->whereNotIn('con_wkr_id', $this->getInactiveWorkerIds($month, $year))
+            ->whereNotIn('con_wkr_id', $this->getInactiveWorkerIds($clabNo, $month, $year))
             ->orderBy('con_start')
             ->get()
             ->filter(fn ($cw) => $cw->worker && $cw->con_start)
@@ -911,7 +911,7 @@ class MissingSubmissions extends Component
             ->where('con_start', '<=', $periodEnd->toDateString())
             ->endsOnOrAfter($periodStart->toDateString())
             ->whereRaw($this->getActiveWorkerIds())
-            ->whereNotIn('con_wkr_id', $this->getInactiveWorkerIds($month, $year))
+            ->whereNotIn('con_wkr_id', $this->getInactiveWorkerIds($clabNo, $month, $year))
             ->with('worker')
             ->get();
 
@@ -1103,14 +1103,11 @@ class MissingSubmissions extends Component
     }
 
     /**
-     * Worker IDs to leave out of a payroll period (defaults to the selected period).
+     * Worker IDs to leave out of a contractor's payroll period.
      */
-    protected function getInactiveWorkerIds(?int $month = null, ?int $year = null): array
+    protected function getInactiveWorkerIds(string $clabNo, int $month, int $year): array
     {
-        return $this->missingSubmissions()->inactiveWorkerIds(
-            $month ?? (int) $this->selectedMonth,
-            $year ?? (int) $this->selectedYear
-        );
+        return $this->missingSubmissions()->inactiveWorkerIds($month, $year, $clabNo);
     }
 
     /**
@@ -1260,7 +1257,7 @@ class MissingSubmissions extends Component
                     ->where('con_start', '<=', $periodEnd->toDateString())
                     ->endsOnOrAfter($periodStart->toDateString())
                     ->whereRaw($this->getActiveWorkerIds())
-                    ->whereNotIn('con_wkr_id', $this->getInactiveWorkerIds($month, $year))
+                    ->whereNotIn('con_wkr_id', $this->getInactiveWorkerIds($clabNo, $month, $year))
                     ->get(['con_wkr_id', 'con_start']);
                 // Workers, not contract rows (a renewal adds a second row)
                 $periodWorkerIds = $periodContracts->pluck('con_wkr_id')->unique()->values();

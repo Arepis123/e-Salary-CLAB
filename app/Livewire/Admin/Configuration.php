@@ -2,9 +2,12 @@
 
 namespace App\Livewire\Admin;
 
+use App\Models\ContractWorker;
+use App\Models\InactiveWorker;
 use App\Models\SalaryAdjustment;
 use App\Models\Worker;
 use App\Services\ContractorWindowService;
+use App\Services\ContractTerminationService;
 use App\Services\WorkerService;
 use Flux\Flux;
 use Illuminate\Support\Facades\DB;
@@ -224,6 +227,10 @@ class Configuration extends Component
     public $deactivatingContractorClab = '';
 
     public $deactivateReason = '';
+
+    // Last working day at the contractor: written to con_end_new of the
+    // worker's contract(s) with that contractor
+    public $deactivateEndDate = '';
 
     public $showRemoveFromPayrollModal = false;
 
@@ -1931,6 +1938,7 @@ class Configuration extends Component
         $this->deactivatingWorkerPassport = $passport;
         $this->deactivatingContractorClab = $contractorClab;
         $this->deactivateReason = '';
+        $this->deactivateEndDate = now()->toDateString();
         $this->showDeactivateModal = true;
     }
 
@@ -1940,22 +1948,92 @@ class Configuration extends Component
         $this->resetDeactivateState();
     }
 
+    /**
+     * The contracts with this contractor that deactivating will end: every one
+     * still running after the chosen last working day (shown in the modal).
+     */
+    public function getDeactivatingContractsProperty()
+    {
+        if (! $this->showDeactivateModal || ! $this->deactivatingWorkerId || ! $this->deactivatingContractorClab) {
+            return collect();
+        }
+
+        try {
+            $endDate = \Carbon\Carbon::parse($this->deactivateEndDate ?: now())->toDateString();
+        } catch (\Exception $e) {
+            return collect();
+        }
+
+        return ContractWorker::where('con_wkr_id', $this->deactivatingWorkerId)
+            ->where('con_ctr_clab_no', $this->deactivatingContractorClab)
+            ->whereRaw(ContractWorker::effectiveEndSql().' > ?', [$endDate])
+            ->orderBy('con_start')
+            ->get();
+    }
+
     public function confirmDeactivate()
     {
-        try {
-            \App\Models\InactiveWorker::deactivate(
-                $this->deactivatingWorkerId,
-                $this->deactivatingWorkerName,
-                $this->deactivatingWorkerPassport,
-                $this->deactivatingContractorClab,
-                $this->deactivateReason,
-                auth()->id()
+        $this->validate([
+            'deactivateEndDate' => 'required|date',
+        ], [], [
+            'deactivateEndDate' => 'last working day',
+        ]);
+
+        $clabNo = $this->deactivatingContractorClab;
+
+        if (! $clabNo) {
+            Flux::toast(
+                variant: 'danger',
+                heading: 'No Contractor',
+                text: "{$this->deactivatingWorkerName} has no current contractor, so there is no contract to end."
             );
+
+            return;
+        }
+
+        if (InactiveWorker::isInactiveAt($this->deactivatingWorkerId, $clabNo)) {
+            Flux::toast(
+                variant: 'warning',
+                heading: 'Already Deactivated',
+                text: "{$this->deactivatingWorkerName} is already deactivated at {$clabNo}."
+            );
+
+            return;
+        }
+
+        $endDate = \Carbon\Carbon::parse($this->deactivateEndDate)->toDateString();
+        $terminations = app(ContractTerminationService::class);
+
+        try {
+            $ended = $terminations->endContractsAtContractor($this->deactivatingWorkerId, $clabNo, $endDate);
+
+            try {
+                InactiveWorker::deactivate(
+                    $this->deactivatingWorkerId,
+                    $this->deactivatingWorkerName,
+                    $this->deactivatingWorkerPassport,
+                    $clabNo,
+                    $this->deactivateReason,
+                    auth()->id(),
+                    $endDate,
+                    $ended
+                );
+            } catch (\Exception $e) {
+                // Keep the two databases in step: undo the contract end
+                $terminations->restoreContracts($ended, $endDate, $clabNo);
+
+                throw $e;
+            }
+
+            $endText = \Carbon\Carbon::parse($endDate)->format('d/m/Y');
+            $contractText = $ended
+                ? ' Contract '.collect($ended)->pluck('con_id')->map(fn ($id) => "#{$id}")->implode(', ')." with {$clabNo} now ends on {$endText}."
+                : " There was no contract with {$clabNo} running past {$endText} to end.";
 
             Flux::toast(
                 variant: 'success',
                 heading: 'Worker Deactivated',
-                text: "{$this->deactivatingWorkerName} has been set as inactive."
+                text: "{$this->deactivatingWorkerName} has been set as inactive at {$clabNo}.".$contractText
             );
 
             $this->showDeactivateModal = false;
@@ -1964,7 +2042,7 @@ class Configuration extends Component
             $offered = $this->offerRemoveFromPayroll(
                 $this->deactivatingWorkerId,
                 $this->deactivatingWorkerName,
-                $this->deactivatingContractorClab,
+                $clabNo,
                 [[now()->month, now()->year]]
             );
 
@@ -2077,21 +2155,55 @@ class Configuration extends Component
         $this->deactivatingWorkerPassport = '';
         $this->deactivatingContractorClab = '';
         $this->deactivateReason = '';
+        $this->deactivateEndDate = '';
         $this->payrollSubmissionToRemove = null;
     }
 
-    public function reactivateWorker(string $workerId)
+    /**
+     * Undo a deactivation: put back the contract end dates it wrote, then
+     * remove the mark. Marks made before deactivation ended contracts carry no
+     * record of them, so their contracts are left as they are.
+     */
+    public function reactivateWorker(int $markId)
     {
         try {
-            $inactive = \App\Models\InactiveWorker::where('worker_id', $workerId)->first();
-            $workerName = $inactive?->worker_name ?? 'Worker';
+            $mark = InactiveWorker::find($markId);
 
-            \App\Models\InactiveWorker::reactivate($workerId);
+            if (! $mark) {
+                Flux::toast(variant: 'warning', heading: 'Not Found', text: 'This worker is no longer deactivated.');
+
+                return;
+            }
+
+            $result = ['restored' => [], 'skipped' => []];
+
+            if (! empty($mark->ended_contracts) && $mark->contract_end_date) {
+                $result = app(ContractTerminationService::class)->restoreContracts(
+                    $mark->ended_contracts,
+                    $mark->contract_end_date->toDateString(),
+                    (string) $mark->contractor_clab_no
+                );
+            }
+
+            $mark->delete();
+
+            $text = "{$mark->worker_name} has been set as active at {$mark->contractor_clab_no}.";
+
+            if ($result['restored']) {
+                $text .= ' Contract '.collect($result['restored'])->map(fn ($id) => "#{$id}")->implode(', ').' end date put back.';
+            }
+
+            if ($result['skipped']) {
+                $text .= ' Contract '.collect($result['skipped'])->map(fn ($id) => "#{$id}")->implode(', ')
+                    .' was changed in SKIM since, so its end date was left as it is.';
+            } elseif (empty($mark->ended_contracts)) {
+                $text .= ' Its contract end date in SKIM was not changed.';
+            }
 
             Flux::toast(
-                variant: 'success',
+                variant: $result['skipped'] ? 'warning' : 'success',
                 heading: 'Worker Reactivated',
-                text: "{$workerName} has been set as active."
+                text: $text
             );
         } catch (\Exception $e) {
             Flux::toast(
@@ -2308,8 +2420,26 @@ class Configuration extends Component
 
     protected function getWorkersData(): array
     {
-        // Get inactive worker IDs
-        $inactiveWorkerIds = \App\Models\InactiveWorker::getInactiveWorkerIds();
+        // Deactivation marks, keyed "workerId|clabNo" => mark id. A worker shows
+        // as inactive when marked at their current contractor (wkr_currentemp).
+        $marks = InactiveWorker::whereNotNull('contractor_clab_no')
+            ->get(['id', 'worker_id', 'contractor_clab_no']);
+        $markIdsByPair = $marks->mapWithKeys(
+            fn ($mark) => [InactiveWorker::pairKey($mark->worker_id, $mark->contractor_clab_no) => $mark->id]
+        )->all();
+        $whereMarked = function ($query, bool $marked) use ($marks) {
+            if ($marks->isEmpty()) {
+                return $marked ? $query->whereRaw('1 = 0') : $query;
+            }
+
+            $tuples = implode(', ', array_fill(0, $marks->count(), '(?, ?)'));
+            $bindings = $marks->flatMap(fn ($mark) => [(string) $mark->worker_id, $mark->contractor_clab_no])->all();
+
+            return $query->whereRaw(
+                '(CAST(wkr_id AS CHAR), COALESCE(wkr_currentemp, \'\')) '.($marked ? 'IN' : 'NOT IN')." ({$tuples})",
+                $bindings
+            );
+        };
 
         // Get contracted worker IDs
         $contractedWorkerIds = \App\Models\ContractWorker::pluck('con_wkr_id')->unique();
@@ -2345,9 +2475,9 @@ class Configuration extends Component
 
         // Apply status filter
         if ($this->workerStatusFilter === 'inactive') {
-            $query->whereIn('wkr_id', $inactiveWorkerIds);
+            $whereMarked($query, true);
         } elseif ($this->workerStatusFilter === 'active') {
-            $query->whereNotIn('wkr_id', $inactiveWorkerIds);
+            $whereMarked($query, false);
         }
 
         // Apply sorting
@@ -2368,7 +2498,9 @@ class Configuration extends Component
         $exceptionConflictsByWorker = \App\Models\PayrollException::upcomingConflictsByWorker();
 
         $workersList = $query->paginate($this->workersPerPage, ['*'], 'workersPage')
-            ->through(function ($worker) use ($inactiveWorkerIds, $exceptionMonthsByWorker, $exceptionConflictsByWorker) {
+            ->through(function ($worker) use ($markIdsByPair, $exceptionMonthsByWorker, $exceptionConflictsByWorker) {
+                $markId = $markIdsByPair[InactiveWorker::pairKey($worker->wkr_id, $worker->wkr_currentemp)] ?? null;
+
                 return [
                     'id' => $worker->wkr_id,
                     'name' => $worker->wkr_name,
@@ -2379,7 +2511,8 @@ class Configuration extends Component
                     'salary' => $worker->wkr_salary,
                     'contractor_clab' => $worker->wkr_currentemp,
                     'contractor_name' => $worker->contractor?->ctr_comp_name ?? $worker->wkr_currentemp,
-                    'is_inactive' => in_array($worker->wkr_id, $inactiveWorkerIds),
+                    'is_inactive' => $markId !== null,
+                    'inactive_mark_id' => $markId,
                     'exception_months' => $exceptionMonthsByWorker[$worker->wkr_id] ?? [],
                     'exception_conflicts' => $exceptionConflictsByWorker[$worker->wkr_id] ?? [],
                 ];
@@ -2421,7 +2554,7 @@ class Configuration extends Component
 
         // Stats
         $totalWorkers = Worker::whereIn('wkr_id', $contractedWorkerIds)->count();
-        $inactiveCount = count($inactiveWorkerIds);
+        $inactiveCount = $whereMarked(Worker::whereIn('wkr_id', $contractedWorkerIds), true)->count();
 
         return [
             'workersList' => $workersList,
@@ -2437,7 +2570,7 @@ class Configuration extends Component
             'salaryHistory' => SalaryAdjustment::with('adjustedBy')
                 ->orderBy('created_at', 'desc')
                 ->paginate(15, ['*'], 'historyPage'),
-            'inactiveWorkersList' => \App\Models\InactiveWorker::with('deactivatedBy')
+            'inactiveWorkersList' => InactiveWorker::with('deactivatedBy')
                 ->orderBy('deactivated_at', 'desc')
                 ->paginate($this->workersPerPage, ['*'], 'inactivePage'),
         ];

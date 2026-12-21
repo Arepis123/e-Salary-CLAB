@@ -252,9 +252,9 @@ class Timesheet extends Component
             $activeWorkers = $activeWorkers->merge($workersWithPendingOT)->unique('wkr_id')->values();
         }
 
-        // Exclude workers manually deactivated by admin
+        // Exclude workers deactivated by admin at this contractor
         $manuallyInactiveIds = array_merge(
-            \App\Models\InactiveWorker::getInactiveWorkerIds(),
+            \App\Models\InactiveWorker::idsForContractor($clabNo),
             // Workers paused from this payroll month by admin (Payroll Exception)
             \App\Models\PayrollException::getExceptedWorkerIds($currentMonth, $currentYear, $clabNo)
         );

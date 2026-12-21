@@ -7,7 +7,6 @@ use App\Models\ContractWorker;
 use App\Models\PayrollWorker;
 use App\Models\User;
 use App\Models\Worker;
-use Illuminate\Support\Facades\DB;
 use Livewire\Component;
 
 class MissingSubmissionsDetail extends Component
@@ -64,7 +63,7 @@ class MissingSubmissionsDetail extends Component
 
         // Get all active workers for this contractor with worker and country relationships
         $activeWorkerIds = Worker::where('wkr_status', '1')->pluck('wkr_id');
-        $inactiveWorkerIds = \DB::table('inactive_workers')->pluck('worker_id')->all();
+        $inactiveWorkerIds = \App\Models\InactiveWorker::idsForContractor($this->clabNo);
         $allActiveWorkers = ContractWorker::active()
             ->where('con_ctr_clab_no', $this->clabNo)
             ->whereIn('con_wkr_id', $activeWorkerIds)

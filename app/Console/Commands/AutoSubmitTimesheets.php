@@ -225,9 +225,7 @@ class AutoSubmitTimesheets extends Command
         $activeWorkers = $activeWorkers->merge($workersWithPendingOT)->unique('wkr_id')->values();
 
         // Filter out workers marked as inactive for this contractor
-        $inactiveWorkerIds = InactiveWorker::where('contractor_clab_no', $clabNo)
-            ->pluck('worker_id')
-            ->all();
+        $inactiveWorkerIds = InactiveWorker::idsForContractor($clabNo);
 
         // Also skip workers paused from this payroll month (Payroll Exception)
         $inactiveWorkerIds = array_merge(

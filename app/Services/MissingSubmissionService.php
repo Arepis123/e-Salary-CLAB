@@ -3,11 +3,11 @@
 namespace App\Services;
 
 use App\Models\ContractWorker;
+use App\Models\InactiveWorker;
 use App\Models\PayrollException;
 use App\Models\PayrollWorker;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\DB;
 
 /**
  * Single source of truth for "which contractors still have workers missing
@@ -17,8 +17,8 @@ use Illuminate\Support\Facades\DB;
  * Submissions card, so the two can never disagree.
  *
  * A worker counts for a period when their contract overlaps the month, the
- * worker record is active (wkr_status = 1), they are not manually deactivated,
- * and they have no payroll exception that month. A worker whose contract
+ * worker record is active (wkr_status = 1), they are not deactivated at that
+ * contractor, and they have no payroll exception that month. A worker whose contract
  * starts on/after the cutoff day is paid with next month's payroll, so their
  * absence this month is expected and not counted.
  */
@@ -27,7 +27,8 @@ class MissingSubmissionService
     /** Day of the month the auto-submit scheduler runs (see routes/console.php). */
     public const AUTO_SUBMIT_DAY = 16;
 
-    protected ?array $deactivatedIds = null;
+    /** @var array<string, array<int, string>>|null worker ids deactivated, keyed by CLAB no */
+    protected ?array $deactivatedIdsByContractor = null;
 
     protected array $inactiveIdsCache = [];
 
@@ -59,19 +60,30 @@ class MissingSubmissionService
     }
 
     /**
-     * Worker IDs to leave out of a payroll period: manually deactivated workers
-     * plus workers with a payroll exception for that month.
+     * Worker IDs to leave out of one contractor's payroll period: workers
+     * deactivated at that contractor plus workers with a payroll exception
+     * for that month.
      */
-    public function inactiveWorkerIds(int $month, int $year): array
+    public function inactiveWorkerIds(int $month, int $year, string $clabNo): array
     {
-        $this->deactivatedIds ??= DB::table('inactive_workers')->pluck('worker_id')->all();
-
-        $key = "{$year}-{$month}";
+        $key = "{$clabNo}|{$year}-{$month}";
 
         return $this->inactiveIdsCache[$key] ??= array_values(array_unique(array_merge(
-            $this->deactivatedIds,
+            $this->deactivatedIdsByContractor()[$clabNo] ?? [],
             PayrollException::getExceptedWorkerIds($month, $year)
         )));
+    }
+
+    /**
+     * @return array<string, array<int, string>> worker ids keyed by CLAB no
+     */
+    protected function deactivatedIdsByContractor(): array
+    {
+        return $this->deactivatedIdsByContractor ??= InactiveWorker::whereNotNull('contractor_clab_no')
+            ->get(['worker_id', 'contractor_clab_no'])
+            ->groupBy('contractor_clab_no')
+            ->map(fn ($marks) => $marks->pluck('worker_id')->map(fn ($id) => (string) $id)->all())
+            ->all();
     }
 
     /**
@@ -131,8 +143,14 @@ class MissingSubmissionService
         $contracts = ContractWorker::where('con_start', '<=', $periodEnd->toDateString())
             ->endsOnOrAfter($periodStart->toDateString())
             ->whereRaw($this->activeWorkerCondition())
-            ->whereNotIn('con_wkr_id', $this->inactiveWorkerIds($month, $year))
-            ->get(['con_ctr_clab_no', 'con_wkr_id', 'con_start']);
+            ->whereNotIn('con_wkr_id', PayrollException::getExceptedWorkerIds($month, $year))
+            ->get(['con_ctr_clab_no', 'con_wkr_id', 'con_start'])
+            // Deactivated workers only drop out at the contractor they were deactivated at
+            ->reject(fn ($contract) => in_array(
+                (string) $contract->con_wkr_id,
+                $this->deactivatedIdsByContractor()[$contract->con_ctr_clab_no] ?? [],
+                true
+            ));
 
         $payrollWorkerIds = $this->payrollWorkerIdsByContractor($month, $year);
 

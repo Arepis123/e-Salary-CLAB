@@ -229,7 +229,8 @@
                                             @if($worker['is_inactive'])
                                                 <flux:menu.item
                                                     icon="check-circle"
-                                                    wire:click="reactivateWorker('{{ $worker['id'] }}')"
+                                                    wire:click="reactivateWorker({{ $worker['inactive_mark_id'] }})"
+                                                    wire:confirm="Reactivate {{ addslashes($worker['name']) }} at {{ $worker['contractor_clab'] }}? The contract end date set when they were deactivated will be put back."
                                                 >
                                                     Reactivate
                                                 </flux:menu.item>
@@ -382,6 +383,8 @@
                     <flux:table.column><span class="text-xs font-medium text-zinc-600 dark:text-zinc-400">Reason</span></flux:table.column>
                     <flux:table.column><span class="text-xs font-medium text-zinc-600 dark:text-zinc-400">Deactivated By</span></flux:table.column>
                     <flux:table.column><span class="text-xs font-medium text-zinc-600 dark:text-zinc-400">Date</span></flux:table.column>
+                    <flux:table.column><span class="text-xs font-medium text-zinc-600 dark:text-zinc-400">Contract Ended</span></flux:table.column>
+                    <flux:table.column></flux:table.column>
                 </flux:table.columns>
 
                 <flux:table.rows>
@@ -397,6 +400,18 @@
                             <flux:table.cell>{{ $inactive->reason ?: '-' }}</flux:table.cell>
                             <flux:table.cell>{{ $inactive->deactivatedBy->name ?? 'Unknown' }}</flux:table.cell>
                             <flux:table.cell>{{ $inactive->deactivated_at->format('d M Y H:i') }}</flux:table.cell>
+                            <flux:table.cell>{{ $inactive->contract_end_date?->format('d/m/Y') ?? '-' }}</flux:table.cell>
+                            <flux:table.cell>
+                                <flux:button
+                                    size="sm"
+                                    variant="ghost"
+                                    icon="check-circle"
+                                    wire:click="reactivateWorker({{ $inactive->id }})"
+                                    wire:confirm="Reactivate {{ addslashes($inactive->worker_name) }} at {{ $inactive->contractor_clab_no }}?{{ $inactive->ended_contracts ? ' The contract end date set when they were deactivated will be put back.' : '' }}"
+                                >
+                                    Reactivate
+                                </flux:button>
+                            </flux:table.cell>
                         </flux:table.row>
                     @endforeach
                 </flux:table.rows>
@@ -564,21 +579,36 @@
 <flux:modal name="deactivate-worker" class="md:w-96 space-y-6" wire:model="showDeactivateModal">
     <div>
         <flux:heading size="lg">Deactivate Worker</flux:heading>
-        <flux:subheading>{{ $deactivatingWorkerName }}</flux:subheading>
+        <flux:subheading>{{ $deactivatingWorkerName }} at {{ $deactivatingContractorClab ?: 'no contractor' }}</flux:subheading>
     </div>
 
     <div class="rounded-lg bg-yellow-50 dark:bg-yellow-950 p-4 border border-yellow-200 dark:border-yellow-800">
         <div class="flex gap-3">
             <flux:icon.exclamation-triangle class="size-5 text-yellow-600 dark:text-yellow-400 flex-shrink-0 mt-0.5" />
             <div class="text-sm text-yellow-900 dark:text-yellow-100">
-                <strong>This will:</strong>
+                <strong>At {{ $deactivatingContractorClab }} only, this will:</strong>
                 <ul class="list-disc ml-5 mt-2">
-                    <li>Hide this worker from contractor timesheets</li>
-                    <li>Prevent OT entry for this worker</li>
-                    <li>Exclude from payroll submissions</li>
+                    <li>End the worker's contract on the last working day below (in SKIM)</li>
+                    <li>Hide this worker from the contractor's timesheets and OT entry</li>
+                    <li>Exclude the worker from the contractor's payroll, including this month's</li>
                 </ul>
+                <p class="mt-2">The worker can still be paid by another contractor that CLAB gives them a new contract with.</p>
             </div>
         </div>
+    </div>
+
+    <flux:input
+        wire:model.live="deactivateEndDate"
+        type="date"
+        label="Last working day at {{ $deactivatingContractorClab }}"
+    />
+
+    <div class="text-sm text-zinc-600 dark:text-zinc-400">
+        @forelse($this->deactivatingContracts as $contract)
+            <div>Contract #{{ $contract->con_id }}: {{ $contract->con_start?->format('d/m/Y') }} – {{ $contract->effective_end?->format('d/m/Y') }} will end on {{ $deactivateEndDate ? \Carbon\Carbon::parse($deactivateEndDate)->format('d/m/Y') : '-' }}</div>
+        @empty
+            <div>No contract with {{ $deactivatingContractorClab }} runs past this date, so no contract will change.</div>
+        @endforelse
     </div>
 
     <flux:textarea

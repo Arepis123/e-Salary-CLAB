@@ -75,7 +75,7 @@ class Dashboard extends Component
 
         // Workers
         $workers = $workerService->getContractedWorkers($clabNo);
-        $manuallyInactiveIds = InactiveWorker::getInactiveWorkerIds();
+        $manuallyInactiveIds = InactiveWorker::idsForContractor($clabNo);
         $activeContracts = $workerService->getActiveContractsByContractor($clabNo)
             ->filter(fn ($c) => ! in_array($c->con_wkr_id, $manuallyInactiveIds));
         $expiringContracts = $workerService->getExpiringContracts(30)
