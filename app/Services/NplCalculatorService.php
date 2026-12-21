@@ -161,12 +161,20 @@ class NplCalculatorService
     }
 
     /**
-     * Resolve a worker's monthly salary from their most recent payroll record,
+     * Resolve a worker's FULL monthly salary from their payroll history,
      * falling back to the statutory minimum.
+     *
+     * NPL is priced at salary / days in the leave month, so this must be a
+     * whole month's pay. A pro-rated row (a joiner, a leaver, a renewal month)
+     * holds only part of it, and pricing against one charged leave at a
+     * fraction of the real rate: Dec 2026 NPL was priced off a 10-of-31-day
+     * row, RM 18.28 a day instead of RM 56.67. So use the latest full-month
+     * row; a worker with only pro-rated history has their latest pro-rated
+     * row scaled back up to a full month.
      */
     public function resolveMonthlySalary(int $workerId, ?string $clabNo = null): float
     {
-        $salary = PayrollWorker::query()
+        $history = fn () => PayrollWorker::query()
             ->where('worker_id', $workerId)
             ->where('basic_salary', '>', 0)
             ->when($clabNo, function ($query) use ($clabNo) {
@@ -174,10 +182,32 @@ class NplCalculatorService
                     $q->where('contractor_clab_no', $clabNo);
                 });
             })
-            ->latest('id')
+            ->latest('id');
+
+        $fullMonth = $history()
+            ->where(fn ($q) => $q->where('is_pro_rated', false)->orWhereNull('is_pro_rated'))
             ->value('basic_salary');
 
-        return $salary !== null ? (float) $salary : self::DEFAULT_MONTHLY_SALARY;
+        if ($fullMonth !== null) {
+            return (float) $fullMonth;
+        }
+
+        $proRated = $history()
+            ->where('is_pro_rated', true)
+            ->where('days_worked', '>', 0)
+            ->where('total_days_in_month', '>', 0)
+            ->first(['basic_salary', 'days_worked', 'total_days_in_month']);
+
+        if ($proRated !== null) {
+            // The pro-rated pay was rounded to sen, so scaling it back drifts a
+            // few sen (548.39 x 31 / 10 = 1,700.01). Monthly salaries are whole
+            // ringgit (RM 1,700 or RM 2,500), so round to the ringgit.
+            return round(
+                (float) $proRated->basic_salary * $proRated->total_days_in_month / $proRated->days_worked
+            );
+        }
+
+        return self::DEFAULT_MONTHLY_SALARY;
     }
 
     /**
