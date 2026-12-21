@@ -4,6 +4,7 @@ namespace App\Exports;
 
 use App\Models\Contractor;
 use App\Models\InactiveWorker;
+use Illuminate\Support\Enumerable;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
 use Maatwebsite\Excel\Concerns\WithHeadings;
@@ -75,7 +76,7 @@ class WorkerDetailsSheet implements FromCollection, WithColumnWidths, WithHeadin
         }
     }
 
-    public function collection()
+    public function collection(): Enumerable
     {
         return $this->workers;
     }
@@ -245,7 +246,7 @@ class WorkerDetailsSheet implements FromCollection, WithColumnWidths, WithHeadin
         };
     }
 
-    public function styles(Worksheet $sheet)
+    public function styles(Worksheet $sheet): array
     {
         return [
             1 => ['font' => ['bold' => true, 'size' => 12]],

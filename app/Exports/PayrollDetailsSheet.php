@@ -4,6 +4,7 @@ namespace App\Exports;
 
 use App\Models\Contractor;
 use App\Models\PayrollWorker;
+use Illuminate\Support\Enumerable;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
 use Maatwebsite\Excel\Concerns\WithHeadings;
@@ -68,7 +69,7 @@ class PayrollDetailsSheet implements FromCollection, WithColumnWidths, WithHeadi
         }
     }
 
-    public function collection()
+    public function collection(): Enumerable
     {
         return $this->payrollRecords;
     }
@@ -230,7 +231,7 @@ class PayrollDetailsSheet implements FromCollection, WithColumnWidths, WithHeadi
         return 'RM '.number_format($amount, 2);
     }
 
-    public function styles(Worksheet $sheet)
+    public function styles(Worksheet $sheet): array
     {
         return [
             1 => ['font' => ['bold' => true, 'size' => 12]],

@@ -2,6 +2,7 @@
 
 namespace App\Exports;
 
+use Illuminate\Support\Enumerable;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
 use Maatwebsite\Excel\Concerns\WithStyles;
@@ -34,7 +35,7 @@ class PayrollSummarySheet implements FromCollection, WithColumnWidths, WithStyle
     /**
      * Return the collection of summary data
      */
-    public function collection()
+    public function collection(): Enumerable
     {
         $data = collect();
 
@@ -114,7 +115,7 @@ class PayrollSummarySheet implements FromCollection, WithColumnWidths, WithStyle
     /**
      * Apply styles to the spreadsheet
      */
-    public function styles(Worksheet $sheet)
+    public function styles(Worksheet $sheet): array
     {
         // Report title (row 1)
         $sheet->getStyle('A1')->applyFromArray([

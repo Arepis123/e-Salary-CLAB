@@ -2,6 +2,7 @@
 
 namespace App\Exports;
 
+use Illuminate\Support\Enumerable;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
 use Maatwebsite\Excel\Concerns\WithHeadings;
@@ -24,7 +25,7 @@ class UnpaidPayrollSummarySheet implements FromCollection, WithColumnWidths, Wit
         $this->period = $period;
     }
 
-    public function collection()
+    public function collection(): Enumerable
     {
         return collect($this->data);
     }
@@ -98,7 +99,7 @@ class UnpaidPayrollSummarySheet implements FromCollection, WithColumnWidths, Wit
         return 'RM '.number_format($amount, 2);
     }
 
-    public function styles(Worksheet $sheet)
+    public function styles(Worksheet $sheet): array
     {
         // Style the header row
         $sheet->getStyle('1:1')->applyFromArray([
