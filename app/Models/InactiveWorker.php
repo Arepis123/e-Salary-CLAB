@@ -8,9 +8,14 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /**
  * InactiveWorker Model
  *
- * Tracks workers that have been deactivated in the payroll system.
- * Since the Worker table is in a read-only external database,
- * we use this local table to mark workers as inactive for payroll purposes.
+ * A worker deactivated at ONE contractor. The worker goes back to CLAB, which
+ * may later contract them to another contractor, so a mark only hides the
+ * worker at the contractor it was made for — never at another one.
+ *
+ * Deactivating also ends the worker's contract with that contractor
+ * (con_end_new, see ContractTerminationService); contract_end_date and
+ * ended_contracts record what was written there so Reactivate can undo it.
+ * Marks made before that change have neither.
  */
 class InactiveWorker extends Model
 {
@@ -20,12 +25,16 @@ class InactiveWorker extends Model
         'worker_passport',
         'contractor_clab_no',
         'reason',
+        'contract_end_date',
+        'ended_contracts',
         'deactivated_by',
         'deactivated_at',
     ];
 
     protected $casts = [
         'deactivated_at' => 'datetime',
+        'contract_end_date' => 'date',
+        'ended_contracts' => 'array',
     ];
 
     /**
@@ -37,23 +46,49 @@ class InactiveWorker extends Model
     }
 
     /**
-     * Check if a worker is inactive
+     * Whether the worker is deactivated at this contractor.
      */
-    public static function isInactive(string $workerId): bool
+    public static function isInactiveAt(string $workerId, ?string $clabNo): bool
     {
-        return self::where('worker_id', $workerId)->exists();
+        return $clabNo !== null && $clabNo !== ''
+            && self::where('worker_id', $workerId)->where('contractor_clab_no', $clabNo)->exists();
     }
 
     /**
-     * Get all inactive worker IDs
+     * Worker IDs deactivated at one contractor.
+     *
+     * @return array<int, string>
      */
-    public static function getInactiveWorkerIds(): array
+    public static function idsForContractor(?string $clabNo): array
     {
-        return self::pluck('worker_id')->toArray();
+        if ($clabNo === null || $clabNo === '') {
+            return [];
+        }
+
+        return self::where('contractor_clab_no', $clabNo)->pluck('worker_id')->all();
     }
 
     /**
-     * Deactivate a worker
+     * Every (worker, contractor) mark, keyed "workerId|clabNo" for quick lookups
+     * when one list spans several contractors. Use pairKey() to build the key.
+     *
+     * @return array<string, true>
+     */
+    public static function markedPairs(): array
+    {
+        return self::query()
+            ->get(['worker_id', 'contractor_clab_no'])
+            ->mapWithKeys(fn ($mark) => [self::pairKey($mark->worker_id, $mark->contractor_clab_no) => true])
+            ->all();
+    }
+
+    public static function pairKey(mixed $workerId, ?string $clabNo): string
+    {
+        return $workerId.'|'.$clabNo;
+    }
+
+    /**
+     * Deactivate a worker at one contractor.
      */
     public static function deactivate(
         string $workerId,
@@ -61,7 +96,9 @@ class InactiveWorker extends Model
         ?string $workerPassport,
         ?string $contractorClabNo,
         ?string $reason,
-        int $deactivatedBy
+        int $deactivatedBy,
+        ?string $contractEndDate = null,
+        array $endedContracts = []
     ): self {
         return self::create([
             'worker_id' => $workerId,
@@ -69,16 +106,10 @@ class InactiveWorker extends Model
             'worker_passport' => $workerPassport,
             'contractor_clab_no' => $contractorClabNo,
             'reason' => $reason,
+            'contract_end_date' => $contractEndDate,
+            'ended_contracts' => $endedContracts,
             'deactivated_by' => $deactivatedBy,
             'deactivated_at' => now(),
         ]);
-    }
-
-    /**
-     * Reactivate a worker (remove from inactive list)
-     */
-    public static function reactivate(string $workerId): bool
-    {
-        return self::where('worker_id', $workerId)->delete() > 0;
     }
 }

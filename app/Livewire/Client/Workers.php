@@ -100,7 +100,7 @@ class Workers extends Component
         // Get all contracted workers with current filters applied
         $allWorkers = $this->contractWorkerService->getContractedWorkers($clabNo);
 
-        $manuallyInactiveIds = InactiveWorker::getInactiveWorkerIds();
+        $manuallyInactiveIds = InactiveWorker::idsForContractor($clabNo);
         $isActive = fn ($worker) => $worker->contract_info && $worker->contract_info->isActive() && ! in_array($worker->wkr_id, $manuallyInactiveIds);
 
         // Apply the same filters as in render()
@@ -199,7 +199,7 @@ class Workers extends Component
         // lazy-loading it per row while sorting/rendering.
         $allWorkers->load('latestBank');
 
-        $manuallyInactiveIds = InactiveWorker::getInactiveWorkerIds();
+        $manuallyInactiveIds = InactiveWorker::idsForContractor($clabNo);
         $isActive = fn ($worker) => $worker->contract_info && $worker->contract_info->isActive() && ! in_array($worker->wkr_id, $manuallyInactiveIds);
 
         // Get unique countries and positions for filters

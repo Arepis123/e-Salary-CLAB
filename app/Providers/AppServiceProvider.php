@@ -78,7 +78,7 @@ class AppServiceProvider extends ServiceProvider
 
                         // Exclude workers manually deactivated by admin — the Timesheet
                         // page filters these out, so the badge must match it.
-                        $manuallyInactiveIds = \App\Models\InactiveWorker::getInactiveWorkerIds();
+                        $manuallyInactiveIds = \App\Models\InactiveWorker::idsForContractor($clabNo);
 
                         $unsubmittedWorkersCount = $activeContracts->filter(function ($contract) use ($submittedWorkerIds, $manuallyInactiveIds) {
                             $workerId = $contract->worker->wkr_id ?? null;

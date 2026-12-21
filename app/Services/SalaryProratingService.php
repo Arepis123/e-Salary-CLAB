@@ -173,10 +173,17 @@ class SalaryProratingService
             }
 
             $end = $this->contractEffectiveEnd($contract);
+            $start = Carbon::parse($contract->con_start)->startOfDay();
+            $end = $end ? Carbon::parse($end)->startOfDay() : null;
+
+            // Ended before it started (a renewal cancelled before it began): never ran
+            if ($end !== null && $end->lessThan($start)) {
+                continue;
+            }
 
             $periods[] = [
-                'start' => Carbon::parse($contract->con_start)->startOfDay(),
-                'end' => $end ? Carbon::parse($end)->startOfDay() : null,
+                'start' => $start,
+                'end' => $end,
             ];
         }
 

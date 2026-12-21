@@ -62,14 +62,15 @@ class WorkerDetailsSheet implements FromCollection, WithColumnWidths, WithHeadin
             }
         }
 
-        // Workers an admin has manually deactivated are inactive regardless of
-        // their contract dates — the same rule the worker screens apply.
+        // Workers an admin has deactivated at a contractor are inactive there
+        // regardless of their contract dates — the same rule the worker screens
+        // apply. Keyed "workerId|clabNo": a mark only counts at its contractor.
         $workerIds = collect($workers)->map(fn ($w) => is_object($w) ? $w->wkr_id : null)->filter()->all();
 
         if (! empty($workerIds)) {
             $this->inactiveRecords = InactiveWorker::whereIn('worker_id', $workerIds)
                 ->get()
-                ->keyBy('worker_id')
+                ->keyBy(fn ($mark) => InactiveWorker::pairKey($mark->worker_id, $mark->contractor_clab_no))
                 ->all();
         }
     }
@@ -148,7 +149,8 @@ class WorkerDetailsSheet implements FromCollection, WithColumnWidths, WithHeadin
             $contract = $worker->activeContract;
         }
 
-        $inactiveRecord = $this->inactiveRecords[$worker->wkr_id] ?? null;
+        $markClabNo = $contract->con_ctr_clab_no ?? $worker->wkr_currentemp ?? null;
+        $inactiveRecord = $this->inactiveRecords[InactiveWorker::pairKey($worker->wkr_id, $markClabNo)] ?? null;
         $contractActive = $contract && $contract->isActive() && ! $inactiveRecord;
 
         // Get CLAB ID

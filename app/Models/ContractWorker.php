@@ -11,7 +11,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  *
  * READ-ONLY MODEL
  * This table is managed by another system. This payroll system only reads from it.
- * Do not create, update, or delete records through this model.
+ * Do not create, update, or delete records through this model. The one write is
+ * ContractTerminationService setting con_end_new when an admin deactivates a
+ * worker at a contractor.
  *
  * Purpose: Defines which contractor-worker pairs are active in the payroll system
  *
@@ -23,6 +25,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * endsOnOrBefore() / active() scopes or effectiveEndSql() in queries — never
  * from `con_end` alone, or the previous contractor keeps being billed after the
  * worker has left.
+ *
+ * A contract whose effective end is before its start (a renewal cancelled
+ * before it began) never ran: endsOnOrAfter() and active() leave it out.
  */
 class ContractWorker extends Model
 {
@@ -150,7 +155,9 @@ class ContractWorker extends Model
      */
     public function scopeEndsOnOrAfter($query, $date)
     {
-        return $query->whereRaw(static::effectiveEndSql().' >= ?', [static::asDateString($date)]);
+        return $query->whereRaw(static::effectiveEndSql().' >= ?', [static::asDateString($date)])
+            // Leave out contracts cancelled before they started
+            ->whereRaw(static::effectiveEndSql().' >= con_start');
     }
 
     /**

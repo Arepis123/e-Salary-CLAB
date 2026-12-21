@@ -54,7 +54,8 @@
                                 $periodStart = now()->startOfMonth()->toDateString();
                                 $periodEnd = now()->endOfMonth()->toDateString();
 
-                                $inactiveWorkerIds = \DB::table('inactive_workers')->pluck('worker_id')->all();
+                                // Deactivated workers only drop out at the contractor they were deactivated at
+                                $markedPairs = \App\Models\InactiveWorker::markedPairs();
 
                                 $submittedWorkerIds = \App\Models\PayrollWorker::whereHas('payrollSubmission', function ($q) use ($month, $year) {
                                     $q->where('month', $month)->where('year', $year);
@@ -65,10 +66,12 @@
                                 try {
                                     $missingCount = \App\Models\ContractWorker::where('con_start', '<=', $periodEnd)
                                         ->endsOnOrAfter($periodStart)
-                                        ->whereNotIn('con_wkr_id', $inactiveWorkerIds)
                                         ->whereNotIn('con_wkr_id', $submittedWorkerIds)
-                                        ->distinct()
-                                        ->count('con_ctr_clab_no');
+                                        ->get(['con_wkr_id', 'con_ctr_clab_no'])
+                                        ->reject(fn ($contract) => isset($markedPairs[\App\Models\InactiveWorker::pairKey($contract->con_wkr_id, $contract->con_ctr_clab_no)]))
+                                        ->pluck('con_ctr_clab_no')
+                                        ->unique()
+                                        ->count();
                                 } catch (\Illuminate\Database\QueryException $e) {
                                     if (! \App\Exceptions\WorkerDatabaseUnavailable::causedBy($e)) {
                                         throw $e;

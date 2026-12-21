@@ -123,7 +123,7 @@ class OTEntryService
 
         // Get IDs of currently active workers for this contractor
         $manuallyInactiveIds = array_merge(
-            \App\Models\InactiveWorker::getInactiveWorkerIds(),
+            \App\Models\InactiveWorker::idsForContractor($clabNo),
             // OT entered now is paid in this submission month, so skip workers paused from it
             \App\Models\PayrollException::getExceptedWorkerIds($period['submission_month'], $period['submission_year'])
         );
