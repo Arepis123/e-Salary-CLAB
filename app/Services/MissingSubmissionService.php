@@ -18,7 +18,8 @@ use Illuminate\Support\Collection;
  *
  * A worker counts for a period when their contract overlaps the month, the
  * worker record is active (wkr_status = 1), they are not deactivated at that
- * contractor, and they have no payroll exception that month. A worker whose contract
+ * contractor, they have no payroll exception that month, and SKIM does not
+ * record them as gone (COM, death, runaway) by the month's end. A worker whose contract
  * starts on/after the cutoff day is paid with next month's payroll, so their
  * absence this month is expected and not counted.
  */
@@ -35,7 +36,8 @@ class MissingSubmissionService
     protected array $payrollWorkerIdsCache = [];
 
     public function __construct(
-        protected SalaryProratingService $proratingService
+        protected SalaryProratingService $proratingService,
+        protected ExitedWorkerService $exitedWorkerService
     ) {}
 
     /**
@@ -61,8 +63,8 @@ class MissingSubmissionService
 
     /**
      * Worker IDs to leave out of one contractor's payroll period: workers
-     * deactivated at that contractor plus workers with a payroll exception
-     * for that month.
+     * deactivated at that contractor, workers with a payroll exception for
+     * that month, and workers gone (COM, death, runaway) by the month's end.
      */
     public function inactiveWorkerIds(int $month, int $year, string $clabNo): array
     {
@@ -70,7 +72,8 @@ class MissingSubmissionService
 
         return $this->inactiveIdsCache[$key] ??= array_values(array_unique(array_merge(
             $this->deactivatedIdsByContractor()[$clabNo] ?? [],
-            PayrollException::getExceptedWorkerIds($month, $year)
+            PayrollException::getExceptedWorkerIds($month, $year),
+            $this->exitedWorkerService->idsForPeriod($month, $year)
         )));
     }
 
@@ -143,7 +146,10 @@ class MissingSubmissionService
         $contracts = ContractWorker::where('con_start', '<=', $periodEnd->toDateString())
             ->endsOnOrAfter($periodStart->toDateString())
             ->whereRaw($this->activeWorkerCondition())
-            ->whereNotIn('con_wkr_id', PayrollException::getExceptedWorkerIds($month, $year))
+            ->whereNotIn('con_wkr_id', array_merge(
+                PayrollException::getExceptedWorkerIds($month, $year),
+                $this->exitedWorkerService->idsForPeriod($month, $year)
+            ))
             ->get(['con_ctr_clab_no', 'con_wkr_id', 'con_start'])
             // Deactivated workers only drop out at the contractor they were deactivated at
             ->reject(fn ($contract) => in_array(

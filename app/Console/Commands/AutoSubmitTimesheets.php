@@ -8,6 +8,7 @@ use App\Models\PayrollException;
 use App\Models\PayrollSubmission;
 use App\Models\User;
 use App\Services\ContractWorkerService;
+use App\Services\ExitedWorkerService;
 use App\Services\PayrollService;
 use App\Services\SalaryProratingService;
 use Illuminate\Console\Command;
@@ -39,15 +40,19 @@ class AutoSubmitTimesheets extends Command
 
     protected SalaryProratingService $proratingService;
 
+    protected ExitedWorkerService $exitedWorkerService;
+
     public function __construct(
         ContractWorkerService $contractWorkerService,
         PayrollService $payrollService,
-        SalaryProratingService $proratingService
+        SalaryProratingService $proratingService,
+        ExitedWorkerService $exitedWorkerService
     ) {
         parent::__construct();
         $this->contractWorkerService = $contractWorkerService;
         $this->payrollService = $payrollService;
         $this->proratingService = $proratingService;
+        $this->exitedWorkerService = $exitedWorkerService;
     }
 
     /**
@@ -232,6 +237,17 @@ class AutoSubmitTimesheets extends Command
             $inactiveWorkerIds,
             PayrollException::getExceptedWorkerIds($month, $year, $clabNo)
         );
+
+        // And workers SKIM records as gone (COM, death, runaway) by the end of
+        // this month, at every contractor: CLAB pays their last month manually
+        $exitedWorkerIds = $this->exitedWorkerService->idsForPeriod($month, $year);
+        foreach ($activeWorkers as $worker) {
+            if (in_array((string) $worker->wkr_id, $exitedWorkerIds, true)) {
+                $status = $this->exitedWorkerService->statusLabel($worker->wkr_id);
+                $this->line("    Skipped {$status} worker: {$worker->name} ({$worker->ic_number})");
+            }
+        }
+        $inactiveWorkerIds = array_merge($inactiveWorkerIds, $exitedWorkerIds);
 
         if (! empty($inactiveWorkerIds)) {
             $activeWorkers = $activeWorkers->filter(
