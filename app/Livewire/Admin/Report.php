@@ -780,6 +780,30 @@ class Report extends Component
     }
 
     /**
+     * Workers left out of each contractor's timesheet rows for the month:
+     * those marked inactive there, and those paused from that payroll month by
+     * admin (Payroll Exception). The payroll leaves both out, so the report
+     * (on screen and the export) must too.
+     *
+     * @param  array<int, string>  $clabNos
+     * @return array<string, array<int, string>>
+     */
+    protected function timesheetExcludedWorkerIds(array $clabNos, int $month, int $year): array
+    {
+        $excluded = $this->inactiveWorkerIdsByContractor($clabNos);
+
+        \App\Models\PayrollException::where('month', $month)
+            ->where('year', $year)
+            ->whereIn('contractor_clab_no', $clabNos)
+            ->get(['worker_id', 'contractor_clab_no'])
+            ->each(function ($exception) use (&$excluded) {
+                $excluded[$exception->contractor_clab_no][] = $exception->worker_id;
+            });
+
+        return $excluded;
+    }
+
+    /**
      * Active contract workers for the timesheet and phone deduction reports,
      * ONE row per worker per contractor.
      *
@@ -843,8 +867,8 @@ class Report extends Component
         // Get unique contractor CLAB numbers
         $allClabNos = $allContractWorkers->pluck('con_ctr_clab_no')->unique()->toArray();
 
-        // Inactive workers (per contractor) are excluded from the report
-        $inactiveByContractor = $this->inactiveWorkerIdsByContractor($allClabNos);
+        // Inactive and payroll-excepted workers (per contractor) are excluded from the report
+        $excludedByContractor = $this->timesheetExcludedWorkerIds($allClabNos, (int) $selectedMonth, (int) $selectedYear);
 
         // Get all payroll submissions for the period (to check who submitted)
         $submissions = PayrollSubmission::where('month', $selectedMonth)
@@ -939,8 +963,8 @@ class Report extends Component
 
                 $workerId = $worker->wkr_id;
 
-                // Skip workers marked inactive for this contractor
-                if (in_array($workerId, $inactiveByContractor[$clabNo] ?? [])) {
+                // Skip workers marked inactive for this contractor, or excepted from this payroll month
+                if (in_array($workerId, $excludedByContractor[$clabNo] ?? [])) {
                     continue;
                 }
 
@@ -1301,8 +1325,8 @@ class Report extends Component
         // Get unique contractor CLAB numbers
         $allClabNos = $allContractWorkers->pluck('con_ctr_clab_no')->unique()->toArray();
 
-        // Inactive workers (per contractor) are excluded from the export
-        $inactiveByContractor = $this->inactiveWorkerIdsByContractor($allClabNos);
+        // Inactive and payroll-excepted workers (per contractor) are excluded from the export
+        $excludedByContractor = $this->timesheetExcludedWorkerIds($allClabNos, (int) $selectedMonth, (int) $selectedYear);
 
         // Get all payroll submissions for the period (to check who submitted)
         $submissions = PayrollSubmission::where('month', $selectedMonth)
@@ -1373,8 +1397,8 @@ class Report extends Component
 
                 $workerId = $worker->wkr_id;
 
-                // Skip workers marked inactive for this contractor
-                if (in_array($workerId, $inactiveByContractor[$clabNo] ?? [])) {
+                // Skip workers marked inactive for this contractor, or excepted from this payroll month
+                if (in_array($workerId, $excludedByContractor[$clabNo] ?? [])) {
                     continue;
                 }
 
